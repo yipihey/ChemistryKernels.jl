@@ -1,0 +1,72 @@
+using ChemistryKernels, Test
+using ChemistryKernels: _temperature_dense, K_H2
+include(joinpath(@__DIR__, "..", "prototypes", "highdens_collapse.jl"))
+
+@testset "highdens: rates" begin
+    for T in (100.0, 300.0, 1000.0, 3000.0)
+        @test k3b_hhh(T, 1) == k22(T)                              # :abn02 is the network default
+        @test k3b_hhh(T, 2) ≈ 5.5e-29 / T
+        @test k3b_hhh(T, 3) ≈ 1.44e-26 * T^-1.54
+        @test k3b_hhh(T, 4) ≈ 6e-32 * T^-0.25 + 2e-31 * T^-0.5
+    end
+    hd = HighDensity(three_body = :pss83)
+    @test k3b_effective(1000.0, 1.0e10, 0.0, hd) ≈ k3b_hhh(1000.0, 2)
+    @test k3b_effective(1000.0, 1.0e10, 4.0e10, hd) ≈ k3b_hhh(1000.0, 2) * (1 + 0.125 * 4)
+    @test_throws ErrorException HighDensity(three_body = :nope)
+    @test isbitstype(HighDensity)
+end
+
+@testset "highdens: opacity and CIE" begin
+    hd = HighDensity()
+    rho = 2.2e-12; T = 1500.0; nH2 = 0.45 * rho / ChemistryKernels.MH * 0.76
+    β_ra = h2_escape_ra04(rho)
+    β_j  = h2_escape_jeans(rho, T, rho / ChemistryKernels.MH * 0.9, nH2, hd)
+    @test 0 < β_j < 1 && 0 < β_ra < 1
+    @test 0.5 < β_j / β_ra < 2                                      # calibrated near 1e12 cm^-3
+    @test h2_escape_ra04(1e-20) == 1
+    @test h2_escape_jeans(1e-20, 100.0, 1e4, 1e-6, hd) ≈ 1 atol = 1e-6
+    @test cie_cooling(1e-10, 2000.0, 1e13) > 0
+    @test cie_cooling(1e-10, 2000.0, 1e13) / cie_cooling(1e-10, 1000.0, 1e13) ≈ 16 rtol = 1e-6
+    # thin→thick: line correction restores cooling (Δė ≥ 0 before CIE), Float32 == Float64
+    d64 = highdens_edot_delta(HighDensity(cie = false), 1e-12, 1000.0, 1e11, 1e3, 1e10, 1e3, 1e11, 0.0, 3e11, 19.0)
+    d32 = highdens_edot_delta(HighDensity(cie = false), 1f-12, 1000f0, 1f11, 1f3, 1f10, 1f3, 1f11, 0f0, 3f11, 19f0)
+    @test d64 > 0
+    @test Float64(d32) ≈ d64 rtol = 5e-3
+end
+
+@testset "highdens: default bit-identical, LTE closure independent of 3-body rate" begin
+    rho = 1e-8; e0 = 1.2e10
+    a = ChemistryKernels.evolve_cell(rho, e0, 1e-12rho, 0.3rho, 0.0, 1e3, 19.0; dense = Val(true))
+    b = ChemistryKernels.evolve_cell(rho, e0, 1e-12rho, 0.3rho, 0.0, 1e3, 19.0; dense = Val(true), highdens = nothing)
+    @test a == b
+    # n = 1e16, T ≈ 3500 K: H2 in LTE → fraction is the partition-function value for ANY choice
+    nH = 1e16; rho = nH * ChemistryKernels.MH / 0.76; T0 = 3500.0
+    fs = map((:abn02, :pss83, :fh07, :forrey13)) do tb
+        e, h, m, _ = ChemistryKernels.evolve_cell(rho, 1.5 * nH * 1.3 * 1.38e-16 * T0 / rho, 1e-12rho, 0.5rho, 0.0,
+                       1e-3 * sqrt(3pi / (32 * 6.674e-8 * rho)), 19.0; dense = Val(true),
+                       highdens = HighDensity(three_body = tb), itcap = 20000)
+        m / ChemistryKernels.MH / nH
+    end
+    @test maximum(fs) - minimum(fs) < 0.05
+end
+
+@testset "highdens: one-zone collapse vs R02 central shell (Ripamonti & Abel 2004, Table 2)" begin
+    r = collapse_track(highdens = HighDensity(three_body = :pss83), n1 = 1e15, stride = 5)
+    at(x) = (i = argmin(abs.(log10.(r.n) .- log10(x))); (r.T[i], r.xH2[i]))
+    for (nH, Tref, fref) in ((0.76 * 1.4e11, 913.0, 0.72), (0.76 * 5.5e12, 1328.0, 0.98),
+                             (0.76 * 4.8e13, 1636.0, 0.98), (0.76 * 1.1e15 * 0.99, 2007.0, 0.92))
+        T, f = at(nH)
+        @test abs(T / Tref - 1) < 0.12
+        @test abs(f - fref) < 0.10
+    end
+    # physical ordering: three-body rate sets the H2 transition density (FH07 first, ABN02 last)
+    n50(tb) = (q = collapse_track(highdens = HighDensity(three_body = tb), n1 = 1e14, stride = 5);
+               q.n[findfirst(>(0.5), q.xH2)])
+    @test n50(:fh07) < n50(:pss83) < n50(:abn02)
+end
+
+@testset "highdens: gamma_eff" begin
+    @test gamma_eff(300.0, 1.0, 0.0) ≈ 5/3
+    @test gamma_eff(300.0, 0.0, 1.0) ≈ 1.4 atol = 1e-3
+    @test 1.25 < gamma_eff(6100.0, 0.0, 1.0) < 1.35
+end

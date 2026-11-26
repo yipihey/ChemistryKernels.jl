@@ -181,7 +181,8 @@ Dust physics is enabled by `dust = true`, which requires:
                              dust::Bool = false,
                              Z_rel::Real = 0.0, G0::Real = 0.0,
                              A_V::Real = 0.0, N_H::Real = 0.0,
-                             N_H2::Real = 0.0) where {SL,SP,D,DN,PR,RC,HC}
+                             N_H2::Real = 0.0,
+                             highdens::Union{Nothing,HighDensity} = nothing) where {SL,SP,D,DN,PR,RC,HC}
     R    = typeof(e)
     mh   = R(MH); tiny = R(_SUB_TINY)
     # domain guard (match evolve_cell_analytic/fast): f16/f32 hydro + dual-energy
@@ -281,6 +282,11 @@ Dust physics is enabled by `dust = true`, which requires:
         # rate coefficients: analytic fits (default/reference) or the opt-in log–log table.
         K0 = rate_tables === nothing ? _build_rates_cr(T, yHI, Hz, cr; deuterium = deuterium) :
                                        table_rates(rate_tables, T, yHI, Hz, cr; deuterium = deuterium)
+        # highdens.jl: selectable three-body rate incl. H+H+H2 as one effective k22 (so the
+        # k13_dense LTE partner below is automatically its detailed-balance mate)
+        if highdens !== nothing
+            K0 = merge(K0, (; k22 = k3b_effective(T, yHI, yH2I/R(2), highdens)))
+        end
         # dense.jl: density-dependent k13 whose LTE limit is the detailed-balance partner of
         # k22, and the three-body recombination k1r (inverse of k1).  DN is a compile-time
         # Val, so K has ONE concrete NamedTuple type either way (re-assigning K to a wider
@@ -360,6 +366,12 @@ Dust physics is enabled by `dust = true`, which requires:
                                  Gamma_PE_vol = Gamma_pe_vol, Lambda_gr_vol = Lambda_gg_vol,
                                  nHeII = nHeII_c, nHeIII = nHeIII_c) :
                     zero(R)
+        # highdens.jl: line-opacity restoration + CIE (optically thin edot above)
+        if highdens !== nothing && RCe
+            ntot_hd = yHeI/R(4) + yHI + yHII + yde + yH2I/R(2) + yHM + yH2II/R(2)
+            edot += highdens_edot_delta(highdens, rho, T, yHI, yHII, nHeI_c, yde,
+                                        yH2I/R(2), nHD, ntot_hd, zt)
+        end
         RCe || (c1 = zero(R))
         # dense: how fast does the radiative rate change with e?  Lyα cooling has
         # d ln Λ/d ln T ≈ 118348 K/T ≈ 13 at 9000 K, so a 10 % energy step changes the
@@ -376,6 +388,11 @@ Dust physics is enabled by `dust = true`, which requires:
                                  nH = R(fh)*d, metals = metals, cool_tables = cool_tables,
                                  Gamma_PE_vol = Gamma_pe_vol, Lambda_gr_vol = Lambda_gg_vol,
                                  nHeII = nHeII_c, nHeIII = nHeIII_c)
+            if highdens !== nothing
+                ntot_hd = yHeI/R(4) + yHI + yHII + yde + yH2I/R(2) + yHM + yH2II/R(2)
+                edot2 += highdens_edot_delta(highdens, rho, T2, yHI, yHII, nHeI_c, yde,
+                                             yH2I/R(2), nHD, ntot_hd, zt)
+            end
             if edot2 != zero(R) && sign(edot2) == sign(edot)
                 cool_sens = max(one(R), abs(log(abs(edot2) / abs(edot))) / log(one(R) + δe))
             end

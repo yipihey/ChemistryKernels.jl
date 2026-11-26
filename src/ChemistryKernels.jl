@@ -165,6 +165,7 @@ include("network_step.jl")
 # High-density / high-temperature continuation (detailed-balance pairs, energy-conserving
 # Saha closure); opt-in via `dense = Val(true)` in evolve_cell / `dense = true` in solve_chem!.
 include("dense.jl")
+include("highdens.jl")
 # Wave 4 — driver: Peebles recombination, the sub-cycle, and the host boundary.
 include("recombination.jl")
 include("rate_tables.jl")     # optional log–log rate lookup (uses recombination + rates_*)

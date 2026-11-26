@@ -50,7 +50,7 @@ end
 # removes optional dust/metal branches from the overwhelmingly common case.
 @kernel function _evolve_k_primordial!(e, HII, H2I, HDI, @Const(rho),
                                        du, vu2, tu, dt, z, hubble, Om, OL, fh,
-                                       deut, hexp, aoa, rtab, ctab, dtfrac, itcap, dn, pr, rc, hc)
+                                       deut, hexp, aoa, rtab, ctab, dtfrac, itcap, dn, pr, rc, hc, hdc)
     i = @index(Global)
     @inbounds begin
         T = eltype(e)
@@ -61,7 +61,7 @@ end
                                           fh=fh, deuterium=deut,
                                           hubble_expansion=hexp, adot_over_a=aoa,
                                           rate_tables=rtab, cool_tables=ctab,
-                                          dtfrac=dtfrac, itcap=itcap, dense=dn, planck_radiation=pr, radiative_cooling=rc, helium_cooling=hc)
+                                          dtfrac=dtfrac, itcap=itcap, dense=dn, planck_radiation=pr, radiative_cooling=rc, helium_cooling=hc, highdens=hdc)
         e[i]   = en  / vu2
         HII[i] = hii / du
         H2I[i] = h2  / du
@@ -74,7 +74,7 @@ end
 # retaining both sides of a runtime Boolean branch.
 @kernel function _evolve_k_reduced!(e, HII, H2I, @Const(rho),
                                     du, vu2, tu, dt, z, hubble, Om, OL, fh,
-                                    hexp, aoa, rtab, ctab, dtfrac, itcap, dn, pr, rc, hc)
+                                    hexp, aoa, rtab, ctab, dtfrac, itcap, dn, pr, rc, hc, hdc)
     i = @index(Global)
     @inbounds begin
         en, hii, h2, _, _ = evolve_cell(rho[i] * du, e[i] * vu2,
@@ -83,7 +83,7 @@ end
                                          fh=fh, deuterium=false,
                                          hubble_expansion=hexp, adot_over_a=aoa,
                                          rate_tables=rtab, cool_tables=ctab,
-                                         dtfrac=dtfrac, itcap=itcap, dense=dn, planck_radiation=pr, radiative_cooling=rc, helium_cooling=hc)
+                                         dtfrac=dtfrac, itcap=itcap, dense=dn, planck_radiation=pr, radiative_cooling=rc, helium_cooling=hc, highdens=hdc)
         e[i]   = en  / vu2
         HII[i] = hii / du
         H2I[i] = h2  / du
@@ -162,6 +162,7 @@ function solve_chem!(rho::AbstractVector, e_int::AbstractVector,
                      Z_rel = nothing, G0 = nothing, A_V = nothing,
                      N_H = nothing, N_H2 = nothing, dense::Bool = false, planck_radiation::Bool = false,
                      radiative_cooling::Bool = true, helium_cooling::Bool = false,
+                     highdens = nothing,
                      backend::Symbol = :cpu, precision::Type = Float64)
     n  = length(rho)
     @assert length(e_int) == n && length(HII) == n && length(H2I) == n
@@ -222,13 +223,13 @@ function solve_chem!(rho::AbstractVector, e_int::AbstractVector,
         k!(d_e, d_HII, d_H2I, d_rho, du, vu2, tu,
            P(dt), z, P(hubble), P(Om), P(OL), P(fh),
            hubble_expansion, P(adot_over_a), rate_tables, cool_tables,
-           P(dtfrac), itcap, dn, pr, rc, hc; ndrange = n)
+           P(dtfrac), itcap, dn, pr, rc, hc, highdens; ndrange = n)
     elseif !hasmetals && !hasdust
         k! = workgroup_size > 0 ? _evolve_k_primordial!(be, workgroup_size) : _evolve_k_primordial!(be)
         k!(d_e, d_HII, d_H2I, d_HDI, d_rho, du, vu2, tu,
            P(dt), z, P(hubble), P(Om), P(OL), P(fh), deut,
            hubble_expansion, P(adot_over_a), rate_tables, cool_tables,
-           P(dtfrac), itcap, dn, pr, rc, hc; ndrange = n)
+           P(dtfrac), itcap, dn, pr, rc, hc, highdens; ndrange = n)
     else
         k! = workgroup_size > 0 ? _evolve_k!(be, workgroup_size) : _evolve_k!(be)
         k!(d_e, d_HII, d_H2I, d_HDI, d_rho, du, vu2, tu,
@@ -264,7 +265,7 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
                             rate_tables = nothing, cool_tables = nothing,
                             dtfrac::Real = 0.1, itcap::Int = _SUB_ITMAX, workgroup_size::Int = 0,
                             dense::Bool = false, planck_radiation::Bool = false, radiative_cooling::Bool = true,
-                            helium_cooling::Bool = false,
+                            helium_cooling::Bool = false, highdens = nothing,
                             backend::Symbol = :cuda, precision::Type = Float64)
     n  = length(rho)
     P  = precision
@@ -280,13 +281,13 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
         k!(e_int, HII, H2I, d_HDI, rho, du, vu2, tu,
            P(dt), z, P(hubble), P(Om), P(OL), P(fh), true,
            hubble_expansion, P(adot_over_a), rate_tables, cool_tables,
-           P(dtfrac), itcap, dn, pr, rc, hc; ndrange = n)
+           P(dtfrac), itcap, dn, pr, rc, hc, highdens; ndrange = n)
     else
         k! = workgroup_size > 0 ? _evolve_k_reduced!(be, workgroup_size) : _evolve_k_reduced!(be)
         k!(e_int, HII, H2I, rho, du, vu2, tu,
            P(dt), z, P(hubble), P(Om), P(OL), P(fh),
            hubble_expansion, P(adot_over_a), rate_tables, cool_tables,
-           P(dtfrac), itcap, dn, pr, rc, hc; ndrange = n)
+           P(dtfrac), itcap, dn, pr, rc, hc, highdens; ndrange = n)
     end
     KA.synchronize(be)
     return nothing
