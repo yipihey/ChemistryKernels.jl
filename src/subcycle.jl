@@ -489,6 +489,13 @@ Dust physics is enabled by `dust = true`, which requires:
             error("unknown chemistry species limiter")
         end
         dt_macro = min(rem, R(max_substep_fraction)*dt)
+        # dense: judge the stiffness of the H2 / ionisation pairs over the FULL macro sub-step, not over the
+        # remaining tail.  Judged on `rem`, a cell whose pair is stiff (closure applies) flips to the explicit
+        # 0.2/nu sweep for the last (short) sub-steps, which is unstable when H2 is coupled to the energy
+        # (binding-energy feedback: the T oscillation grew x1.5 per sub-step) and made the result depend on
+        # round-off (Float32 CPU vs CUDA differed by 1.7 % in e at n_H = 1.2e13).  On the Saha manifold the
+        # closure is exact for any tail length.  Non-dense path unchanged (bit-identical).
+        dt_stiff = DN ? R(max_substep_fraction)*dt : dt_macro
         # Resolve a moderately stiff H₂ formation/dissociation pair even when
         # its net rate is near zero. A net fractional limiter cannot see this
         # equilibrium cancellation, yet freezing nHI and T across the ordered
@@ -508,7 +515,7 @@ Dust physics is enabled by `dust = true`, which requires:
                   dust_rates.k_lw
         direct_h2_pair = SP &&
             _use_threebody_h2_equilibrium(yHI, yH2I, K.k22, K.k13,
-                                          h2_source, h2_loss, dt_macro)
+                                          h2_source, h2_loss, dt_stiff)
         # dense + planck_radiation (LTE, optically thick): every H₂ channel is a null cycle,
         # so the only condition for the Saha closure is that the H₂ ⇌ 2H exchange (H- and
         # e-impact dissociation, three-body formation) resolves many relaxation times per
@@ -516,7 +523,7 @@ Dust physics is enabled by `dust = true`, which requires:
         # reject hot ionised gas because of the (closed) k11/k10 charge-transfer cycle.
         if DN && PR
             pair_freq_dn = R(2)*K.k22*yHI*yHI + K.k13*yHI + K.k12*yde
-            direct_h2_pair = direct_h2_pair || pair_freq_dn * dt_macro >= R(10)
+            direct_h2_pair = direct_h2_pair || pair_freq_dn * dt_stiff >= R(10)
         end
         # dense: the 0.2/ν pair limiter guards the error of freezing n_HI and T across the
         # sweep while H₂ is a MAJOR species.  For trace H₂ (≤ 1e-3 of the pair budget) the
@@ -557,7 +564,7 @@ Dust physics is enabled by `dust = true`, which requires:
         saha_ion = false
         if DN && direct_h2_pair
             nu_ion = (K.k1 + K.k2) * yde + R(3) * K.k1r * yde * yde + K.k_beta1s + K.k57 * yHI + GamHI_pl
-            saha_ion = nu_ion * dt_macro >= R(10) && (PR || K.k1r * yde >= R(10) * K.k2)
+            saha_ion = nu_ion * dt_stiff >= R(10) && (PR || K.k1r * yde >= R(10) * K.k2)
             if saha_ion
                 # three-body regime without a Planck field: its explicit 13.6 eV terms are
                 # replaced by the closure's exact accounting (with PR they are already out)

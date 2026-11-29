@@ -70,3 +70,18 @@ end
     @test gamma_eff(300.0, 0.0, 1.0) ≈ 1.4 atol = 1e-3
     @test 1.25 < gamma_eff(6100.0, 0.0, 1.0) < 1.35
 end
+
+@testset "highdens: Float32 == Float64 on the former tail-instability cell (n_H = 1.2e13)" begin
+    # Regression: the pair-stiffness test used the REMAINING time, so the last short sub-steps ran the explicit
+    # 0.2/nu H2 sweep, which is unstable with the binding-energy feedback; Float32 ended 1.7 % off in e.
+    mh = ChemistryKernels.MH; G = 6.674e-8
+    nH = 1.2005081e13; rho = nH * mh / 0.76; T0 = 2123.8096
+    e0 = 1.5 * nH * 1.3 * 1.38e-16 * T0 / rho
+    h2 = 0.5 * rho * 0.76 * 0.27; hii = 1e-9 * rho
+    dt = 0.02 * sqrt(3pi / (32G * rho))
+    hd = HighDensity(three_body = :abn02)
+    r32 = evolve_cell(Float32(rho), Float32(e0), Float32(hii), Float32(h2), 0f0, Float32(dt), Float32(1/0.05 - 1); dense = Val(true), highdens = hd)
+    r64 = evolve_cell(rho, e0, hii, h2, 0.0, dt, 1/0.05 - 1; dense = Val(true), highdens = hd)
+    @test abs(r32[1] - r64[1]) / r64[1] < 1e-3
+    @test abs(r32[3] - r64[3]) / rho < 1e-3
+end

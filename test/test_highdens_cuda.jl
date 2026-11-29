@@ -24,10 +24,12 @@ using CUDA
         ge, gh, gm = Array.(g)
         de = abs.(ge .- c[1]) ./ c[1]; dm = abs.(gm .- c[3]) ./ rho
         @info "hd" hd maxe = maximum(de) p90e = sort(de)[58] maxm = maximum(dm) argmaxe = argmax(de)
-        # f32 CPU-vs-GPU libm/FMA differences are amplified in the stiff, thermally-unstable
-        # (n ~ 1e11) cells: bound the bulk tightly and the worst cell loosely
-        @test sort(de)[58] < 2e-3 && maximum(de) < 3e-2
-        @test sort(dm)[58] < 2e-3 && maximum(dm) < 3e-2
+        # The former 1.7 % outlier (cell 41, n_H = 1.2e13) was an algorithmic round-off amplifier, fixed in
+        # evolve_cell (dense: pair stiffness judged over the full macro sub-step, see subcycle.jl).  What is left is
+        # Float32 round-off amplified ~1e3 by the Saha closure's d f_H2/d T in the f_H2 ~ 0.3 cells (observed
+        # worst 4e-4 in e, 1.2e-3 in the H2 fraction); the bulk agrees to ~3e-5.
+        @test sort(de)[58] < 1e-4 && maximum(de) < 1e-3
+        @test sort(dm)[58] < 1e-4 && maximum(dm) < 2e-3
     end
     # the option changes the answer (guard against a silently ignored kwarg)
     a = (copy(e0), copy(hii), copy(h2)); b = (copy(e0), copy(hii), copy(h2))
