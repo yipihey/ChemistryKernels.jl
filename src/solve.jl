@@ -69,6 +69,22 @@ end
     end
 end
 
+# Unified gate-free solver (unified.jl): one kernel, deuterium selected by a compile-time Val.
+@kernel function _evolve_k_unified!(e, HII, H2I, HDI, @Const(rho), du, vu2, tu, dt, z, hubble, Om, OL, fh,
+                                    hexp, aoa, hdc, itcap, rtol, dv::Val{DD}) where {DD}
+    i = @index(Global)
+    @inbounds begin
+        T = eltype(e)
+        hd_in = DD ? HDI[i] * du : zero(T)
+        en, hii, h2, hd, _ = evolve_cell_unified(rho[i] * du, e[i] * vu2, HII[i] * du, H2I[i] * du, hd_in,
+                                                 dt * tu, z; hubble = hubble, Om = Om, OL = OL, fh = fh,
+                                                 deuterium = DD, hubble_expansion = hexp, adot_over_a = aoa,
+                                                 highdens = hdc, itcap = itcap, rtol = rtol)
+        e[i] = en / vu2; HII[i] = hii / du; H2I[i] = h2 / du
+        DD && (HDI[i] = hd / du)
+    end
+end
+
 # Two-species production kernel.  Passing `deuterium=false` as a literal lets
 # GPU compilers eliminate the complete D/HD reaction network instead of
 # retaining both sides of a runtime Boolean branch.
@@ -266,9 +282,24 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
                             dtfrac::Real = 0.1, itcap::Int = _SUB_ITMAX, workgroup_size::Int = 0,
                             dense::Bool = false, planck_radiation::Bool = false, radiative_cooling::Bool = true,
                             helium_cooling::Bool = false, highdens = nothing,
+                            solver::Symbol = :subcycle, rtol::Real = 1.0e-3,
                             backend::Symbol = :cuda, precision::Type = Float64)
     n  = length(rho)
     P  = precision
+    if solver === :unified
+        # gate-free implicit solver (unified.jl); ignores dense/planck/helium/dtfrac/tables (all physics always on)
+        be = ChemistryKernels.backend(backend)
+        du = P(density_units); vu2 = P((length_units / time_units)^2); tu = P(time_units); z = P(1.0 / a_value - 1.0)
+        deut = deuterium && HDI !== nothing
+        hdc = highdens === nothing ? _HD_DEFAULT : highdens
+        k! = workgroup_size > 0 ? _evolve_k_unified!(be, workgroup_size) : _evolve_k_unified!(be)
+        d_HDI = deut ? HDI : device_zeros(be, P, (n,))
+        k!(e_int, HII, H2I, d_HDI, rho, du, vu2, tu, P(dt), z, P(hubble), P(Om), P(OL), P(fh),
+           hubble_expansion, P(adot_over_a), hdc, itcap, P(rtol), Val(deut); ndrange = n)
+        KA.synchronize(be)
+        return nothing
+    end
+    solver === :subcycle || error("solve_chem_device!: solver must be :subcycle or :unified")
     dn = Val(dense); pr = Val(planck_radiation); rc = Val(radiative_cooling); hc = Val(helium_cooling)
     be = ChemistryKernels.backend(backend)
     rate_tables, cool_tables = _resolve_tables(backend, P, rate_tables, cool_tables)
