@@ -32,7 +32,7 @@ function collapse_track(; n0 = 1.0, n1 = 1e16, T0 = 300.0, z = 19.0, fh = 0.76, 
         tff = sqrt(3 * pi / (32 * G * rho))
         dt = dlnrho * tff
         # chemistry + cooling over dt at fixed rho (operator split) ...
-        e, HII_m, H2I_m, HD_m, _ = CK.evolve_cell(rho, e, HII_m, H2I_m, HD_m, dt, z;
+        e, HII_m, H2I_m, HD_m, _ = CK.evolve_cell(rho, e, HII_m, H2I_m, HD_m, R(dt), z;
               deuterium = deuterium, dense = Val(dense), highdens = highdens,
               itcap = itcap, dtfrac = 0.1)
         # ... then compression (isobaric heating of dlnρ): de = (P/ρ) dlnρ, P/ρ from T
@@ -41,9 +41,10 @@ function collapse_track(; n0 = 1.0, n1 = 1e16, T0 = 300.0, z = 19.0, fh = 0.76, 
         ntot = max(nHI, 0) + HII_m / mh + yH2n + nHe + HII_m / mh
         T = CK._temperature_dense(rho, e, max(nHI, 0) + HII_m / mh + nHe + HII_m / mh, yH2n)
         e += kB * T * ntot / rho * dlnrho
-        rho *= exp(dlnrho); nH = fh * rho / mh
+        e = R(e)                                  # keep the whole track in precision R (Float64 host arithmetic would promote)
+        rho = R(rho * exp(dlnrho)); nH = fh * rho / mh
         # compression conserves mass fractions; renormalise species mass densities
-        s = exp(dlnrho); HII_m *= s; H2I_m *= s; HD_m *= s
+        s = R(exp(dlnrho)); HII_m = R(HII_m * s); H2I_m = R(H2I_m * s); HD_m = R(HD_m * s)
         it += 1
         if it % stride == 0
             push!(out.n, nH); push!(out.T, T); push!(out.xH2, H2I_m / mh / nH)

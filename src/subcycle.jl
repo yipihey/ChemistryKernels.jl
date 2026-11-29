@@ -361,16 +361,26 @@ Dust physics is enabled by `dust = true`, which requires:
         # only the collisional-ionisation terms were taken out, leaving recombination and
         # free–free emission unbalanced.)  RCe = the radiative terms actually applied.
         RCe = RC && !(DN && PR)
-        edot = RCe ? cooling_edot(yHI, yHII, nHeI_c, yde, yH2I/R(2), nHD, T, zt;
+        # highdens.jl, cancellation-free form (analytic cooling, opacity on): the H₂/HD line cooling is
+        # never formed as "thin − (1−β)·thin" (that difference is a catastrophic cancellation in Float32
+        # once β ≪ 1); the rest of the radiative sum is evaluated with n_H₂ = n_HD = 0 and β·Λ_line − CIE
+        # is subtracted directly.  Algebraically identical to the thin + delta form below.
+        hd_direct = highdens !== nothing && cool_tables === nothing && highdens.op != Int32(1)
+        ntot_hd = yHeI/R(4) + yHI + yHII + yde + yH2I/R(2) + yHM + yH2II/R(2)
+        edot = RCe ? cooling_edot(yHI, yHII, nHeI_c, yde, hd_direct ? zero(R) : yH2I/R(2), hd_direct ? zero(R) : nHD, T, zt;
                                  nH = R(fh)*d, metals = metals, cool_tables = cool_tables,
                                  Gamma_PE_vol = Gamma_pe_vol, Lambda_gr_vol = Lambda_gg_vol,
                                  nHeII = nHeII_c, nHeIII = nHeIII_c) :
                     zero(R)
         # highdens.jl: line-opacity restoration + CIE (optically thin edot above)
         if highdens !== nothing && RCe
-            ntot_hd = yHeI/R(4) + yHI + yHII + yde + yH2I/R(2) + yHM + yH2II/R(2)
-            edot += highdens_edot_delta(highdens, rho, T, yHI, yHII, nHeI_c, yde,
-                                        yH2I/R(2), nHD, ntot_hd, zt)
+            if hd_direct
+                edot += highdens_edot_direct(highdens, rho, T, yHI, yHII, nHeI_c, yde,
+                                             yH2I/R(2), nHD, ntot_hd, zt)
+            else
+                edot += highdens_edot_delta(highdens, rho, T, yHI, yHII, nHeI_c, yde,
+                                            yH2I/R(2), nHD, ntot_hd, zt)
+            end
         end
         RCe || (c1 = zero(R))
         # dense: how fast does the radiative rate change with e?  Lyα cooling has
@@ -384,14 +394,18 @@ Dust physics is enabled by `dust = true`, which requires:
             e2 = e * (one(R) + δe)
             T2 = _temperature_dense(rho, e2, yHeI/R(4) + tiny + tiny + yHI + yHII + yHM + yde,
                                     yH2I/R(2) + yH2II/R(2))
-            edot2 = cooling_edot(yHI, yHII, nHeI_c, yde, yH2I/R(2), nHD, T2, zt;
+            edot2 = cooling_edot(yHI, yHII, nHeI_c, yde, hd_direct ? zero(R) : yH2I/R(2), hd_direct ? zero(R) : nHD, T2, zt;
                                  nH = R(fh)*d, metals = metals, cool_tables = cool_tables,
                                  Gamma_PE_vol = Gamma_pe_vol, Lambda_gr_vol = Lambda_gg_vol,
                                  nHeII = nHeII_c, nHeIII = nHeIII_c)
             if highdens !== nothing
-                ntot_hd = yHeI/R(4) + yHI + yHII + yde + yH2I/R(2) + yHM + yH2II/R(2)
-                edot2 += highdens_edot_delta(highdens, rho, T2, yHI, yHII, nHeI_c, yde,
-                                             yH2I/R(2), nHD, ntot_hd, zt)
+                if hd_direct
+                    edot2 += highdens_edot_direct(highdens, rho, T2, yHI, yHII, nHeI_c, yde,
+                                                  yH2I/R(2), nHD, ntot_hd, zt)
+                else
+                    edot2 += highdens_edot_delta(highdens, rho, T2, yHI, yHII, nHeI_c, yde,
+                                                 yH2I/R(2), nHD, ntot_hd, zt)
+                end
             end
             if edot2 != zero(R) && sign(edot2) == sign(edot)
                 cool_sens = max(one(R), abs(log(abs(edot2) / abs(edot))) / log(one(R) + δe))
@@ -531,8 +545,12 @@ Dust physics is enabled by `dust = true`, which requires:
         # resolving 1/(k13 n_H) in hot gas — where the density-dependent k13 is up to 30×
         # the low-density fit — would cost ~1e6 sub-steps per Myr for nothing.
         trace_h2 = DN && yH2I <= R(1.0e-3) * (yHI + yH2I)
+        # dense: 0.1/ν instead of 0.2/ν.  Between the explicit regime (ν dt ≲ 0.2) and the closure (ν dt ≥ 10) the H₂
+        # binding energy (4.48 eV per formed molecule, ~20× kT) feeds back on k13(T) through an explicit sweep: with 0.2/ν
+        # the Float64 T track jitters ±5 % step-to-step (ABN02, n_H = 1.2e14-1.6e14, f_H₂ ≈ 0.93) and that jitter
+        # amplifies Float32 round-off into a 12 % T difference; 0.1/ν is smooth (rms step-to-step 5e-4).  Non-dense path unchanged.
         dt_h2_pair = SP && !direct_h2_pair && !trace_h2 ?
-                     R(0.2) / max(h2_pair_frequency, tiny) : typemax(R)
+                     (DN ? R(0.1) : R(0.2)) / max(h2_pair_frequency, tiny) : typemax(R)
         # … but trace H₂ still gets a change limiter weighted by its share of the radiative
         # rate: the total cooling may change by ≤ f per sub-step through the H₂ change,
         # i.e. |Δn_H₂/n_H₂| ≤ f / share.  At n ≈ 30, 9000 K an H₂ fraction of 1e-6 already

@@ -85,3 +85,49 @@ end
     @test abs(r32[1] - r64[1]) / r64[1] < 1e-3
     @test abs(r32[3] - r64[3]) / rho < 1e-3
 end
+
+@testset "highdens: Float32 Jeans length / opacity do not underflow (n_H ~ 1e9)" begin
+    # Regression: G*rho*mu*mH ~ 1e-46 underflowed Float32, L_J = Inf, beta = 0 and the opacity-corrected H2 line cooling
+    # cancelled the optically-thin term exactly (Float32 energy 13 % above Float64 at n_H = 1.9e9, T0 = 981 K).
+    mh = ChemistryKernels.MH
+    for nH in (1e6, 1e9, 1e12, 1e16)
+        rho = nH * mh / 0.76; T = 1200.0; ntot = 1.1 * nH
+        L64 = jeans_length(rho, T, ntot); L32 = jeans_length(Float32(rho), Float32(T), Float32(ntot))
+        @test isfinite(L32) && abs(L32 / L64 - 1) < 1e-5
+        hd = HighDensity()
+        b64 = h2_escape_jeans(rho, T, ntot, 0.3 * nH, hd); b32 = h2_escape_jeans(Float32(rho), Float32(T), Float32(ntot), Float32(0.3 * nH), hd)
+        @test b32 > 0 && abs(b32 / b64 - 1) < 1e-4
+    end
+    # one cell: Float32 evolve_cell matches Float64 (was 13 %)
+    nH = 1.8614067e9; rho = nH * mh / 0.76; T0 = 980.9524
+    e0 = 1.5 * nH * 1.3 * 1.38e-16 * T0 / rho; h2 = 0.5 * rho * 0.76 * 0.27; hii = 1e-9 * rho
+    dt = 0.02 * sqrt(3pi / (32 * 6.674e-8 * rho))
+    for hd in (HighDensity(three_body = :abn02), HighDensity(three_body = :pss83, opacity = :ra04))
+        r32 = evolve_cell(Float32(rho), Float32(e0), Float32(hii), Float32(h2), 0f0, Float32(dt), 19.0f0; dense = Val(true), highdens = hd)
+        r64 = evolve_cell(rho, e0, hii, h2, 0.0, dt, 19.0; dense = Val(true), highdens = hd)
+        @test abs(r32[1] - r64[1]) / r64[1] < 1e-3
+    end
+end
+
+@testset "highdens: cancellation-free radiative sum == thin + delta (Float64)" begin
+    mh = ChemistryKernels.MH
+    for (nH, T) in ((1e8, 900.0), (1e11, 1500.0), (1e14, 2500.0)), hd in (HighDensity(), HighDensity(opacity = :ra04))
+        rho = nH * mh / 0.76; nH2 = 0.4 * nH; nHI = 0.2 * nH; ntot = nHI + nH2 + 0.1 * nH
+        thin = cooling_edot(nHI, 1e-9 * nH, 0.08 * nH / 0.76 * 0.24, 1e-9 * nH, nH2, 0.0, T, 19.0)
+        base = cooling_edot(nHI, 1e-9 * nH, 0.08 * nH / 0.76 * 0.24, 1e-9 * nH, 0.0, 0.0, T, 19.0)
+        a = thin + highdens_edot_delta(hd, rho, T, nHI, 1e-9 * nH, 0.08 * nH / 0.76 * 0.24, 1e-9 * nH, nH2, 0.0, ntot, 19.0)
+        b = base + highdens_edot_direct(hd, rho, T, nHI, 1e-9 * nH, 0.08 * nH / 0.76 * 0.24, 1e-9 * nH, nH2, 0.0, ntot, 19.0)
+        @test abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1e-300)
+    end
+end
+
+@testset "highdens: Float32 one-zone free-fall track (n_H = 1 .. 1e16) within 1 % of Float64 in T" begin
+    for hd in (HighDensity(three_body = :abn02), HighDensity(three_body = :pss83), HighDensity(three_body = :forrey13),
+               HighDensity(three_body = :pss83, opacity = :ra04))
+        r64 = collapse_track(highdens = hd, n1 = 1e16, stride = 5, R = Float64)
+        r32 = collapse_track(highdens = hd, n1 = 1e16, stride = 5, R = Float32)
+        n = min(length(r64.n), length(r32.n))
+        @test n > 600
+        @test maximum(abs.(r32.T[1:n] ./ r64.T[1:n] .- 1)) < 1e-2
+    end
+end

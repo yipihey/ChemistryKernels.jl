@@ -29,7 +29,7 @@
 import EmissionKernels
 
 export HighDensity, k3b_hhh, k3b_effective, h2_escape_ra04, h2_escape_jeans, jeans_length,
-       cie_cooling, highdens_edot_delta
+       cie_cooling, highdens_edot_delta, highdens_edot_direct
 
 const THREE_BODY_CHOICES = (:abn02, :pss83, :fh07, :forrey13)
 const OPACITY_CHOICES    = (:none, :ra04, :jeans)
@@ -88,8 +88,10 @@ end
 
 "Local Jeans length L_J = (π k T/(G ρ μ m_H))^½ [cm], μ from the number density `ntot`."
 @inline function jeans_length(rho::R, T, ntot) where {R<:Real}
-    mu = rho / (R(MH) * max(ntot, R(1.0e-30)))
-    return sqrt(R(PI_G) * R(KBOLTZ) * T / (R(GRAVCONST) * rho * mu * R(MH)))
+    # L_J² = π k T/(G ρ μ m_H) with μ m_H = ρ/ntot  ⇒  L_J = sqrt(π k T ntot / G) / ρ.  The original product
+    # G·ρ·μ·m_H ~ 1e-46 at n_H ~ 1e9 UNDERFLOWS Float32 (min subnormal 1.4e-45): L_J = Inf, β = 0 and the
+    # opacity-corrected H₂ cooling cancelled exactly (13 % energy error at n_H ~ 1e9).  Same value in Float64.
+    return sqrt(R(PI_G) * R(KBOLTZ) * T * max(ntot, R(1.0e-30)) / R(GRAVCONST)) / rho
 end
 
 "Escape probability (1-e^-τ)/τ with τ = n_H₂·min(L_J, Lmax)/Ncrit."
@@ -123,6 +125,25 @@ CIE cooling.  Pure; returns 0 when everything is off.
               EmissionKernels.emiss_HD(nHI, nHD, T, z)
         d += (one(R) - beta) * lam
     end
+    hd.cie && (d -= cie_cooling(rho, T, nH2))
+    return d
+end
+
+"""
+    highdens_edot_direct(hd, rho, T, nHI, nHII, nHeI, nde, nH2, nHD, ntot, z) -> Δė
+
+Cancellation-free companion of `highdens_edot_delta` for callers that evaluated the optically-thin
+`cooling_edot` WITHOUT the H₂/HD line terms (n_H₂ = n_HD = 0): returns  −β·(Λ_H₂ + Λ_HD) − Λ_CIE,
+so that `cooling_edot(…, nH2 = 0, nHD = 0) + highdens_edot_direct(…)` equals
+`cooling_edot(…) + highdens_edot_delta(…)` algebraically but never forms the difference
+Λ_thin − (1−β)Λ_thin (catastrophic in Float32 for β ≪ 1).  Requires an `opacity` ≠ `:none`.
+"""
+@inline function highdens_edot_direct(hd::HighDensity, rho::R, T, nHI, nHII, nHeI, nde,
+                                      nH2, nHD, ntot, z) where {R<:Real}
+    beta = hd.op == Int32(2) ? h2_escape_ra04(rho) : h2_escape_jeans(rho, T, ntot, nH2, hd)
+    lam = EmissionKernels.emiss_H2(nHI, nHII, nHeI, nde, nH2, T, z) +
+          EmissionKernels.emiss_HD(nHI, nHD, T, z)
+    d = -beta * lam
     hd.cie && (d -= cie_cooling(rho, T, nH2))
     return d
 end
