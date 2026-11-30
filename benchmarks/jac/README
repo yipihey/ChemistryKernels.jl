@@ -1,0 +1,2 @@
+Jacobian cost study (30 Nov 2026).  Run under the GPU lock: jrun.sh benchmarks/jac/jgpu.jl  (VARS=ad4,tp,rhs,... KINDS=igm,halo,core DEUT=0|1; one thread = one cell, J evaluated 16x).
+jcheck2.jl: f32 vs f64 row-scaled error of the AD and two-pass Jacobians (CPU).  jvariants.jl: component variants (rates, cooling, passes A/B, ...).
