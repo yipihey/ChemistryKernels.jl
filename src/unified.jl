@@ -27,6 +27,8 @@ export evolve_cell_unified
 
 const _HD_DEFAULT = HighDensity()
 const _UF_TINY    = 1.0e-20     # input domain guard only (rho, e, HI >= tiny)
+const _JMAX      = 3           # max accepted steps a Rosenbrock-W Jacobian is reused
+const _NE_TOL     = 1.0e-4      # relative convergence of the n_e Newton (polished by one implicit-function step)
 
 @inline _val(x::Real) = x
 @inline _val(x::ForwardDiff.Dual) = ForwardDiff.value(x)
@@ -74,7 +76,7 @@ end
 # iteration (12 fixed steps; Newton step if it stays inside the bracket, else bisection in ln ne) converges
 # unconditionally; Phi' comes from a 1-partial Dual.  The iteration runs on plain values; one final
 # implicit-function Newton step in the caller's (Dual) arithmetic makes the derivative exact and polishes the value.
-@inline function _ne_closure(Kfull, yHI, yHII, yH2I, nHe)
+@inline function _ne_closure(Kfull, yHI, yHII, yH2I, nHe, ne_guess = nothing)
     R = typeof(yHII)
     # only the fields the closure uses (map over the full ~35-field NamedTuple exceeds inference's tuple limit)
     K = (; she1 = Kfull.she1, she2 = Kfull.she2, k3 = Kfull.k3, k4 = Kfull.k4, k5 = Kfull.k5, k6 = Kfull.k6,
@@ -87,13 +89,21 @@ end
     Dk = map(D1, Kv); da = D1(a); db = D1(b); dc = D1(c); dnh = D1(nh)
     lo = tinyne; hi = b + Rv(2) * nh + a + c + tinyne          # g(lo) < 0 < g(hi)
     ne = max(b, tinyne)
+    ne_guess === nothing || (ne = min(max(_val(ne_guess), lo * Rv(1.0001)), hi * Rv(0.9999)))   # warm start inside the bracket
     gp = one(Rv)
+    tolne = Rv(_NE_TOL)
     for _ in 1:12
         ph = _phi_ne(ForwardDiff.Dual{:ne}(ne, one(Rv)), da, db, dc, Dk, dnh)[1]
         g = ne - ForwardDiff.value(ph); gp = one(Rv) - ForwardDiff.partials(ph)[1]
         g > zero(Rv) ? (hi = ne) : (lo = ne)
         nn = ne - g / gp
-        ne = (nn > lo) & (nn < hi) ? nn : sqrt(lo * hi)
+        # Newton step accepted if inside the bracket up to round-off (a root AT a bracket end is then not bisected away)
+        nn = (nn >= lo * (one(Rv) - tolne)) & (nn <= hi * (one(Rv) + tolne)) ? clamp(nn, lo, hi) : sqrt(lo * hi)
+        # converged to tolne (relative): the implicit-function Newton step below squares the error (quadratic), so the
+        # polished value and its derivative are exact to ~tolne^2.  Same function as the 12-step loop, fewer evaluations.
+        done = abs(nn - ne) <= tolne * nn
+        ne = nn
+        done && break
     end
     ph = _phi_ne(ForwardDiff.Dual{:ne}(ne, one(Rv)), da, db, dc, Dk, dnh)[1]
     gp = one(Rv) - ForwardDiff.partials(ph)[1]
@@ -116,7 +126,7 @@ end
     A  = _ne_closure(KA, yHI, yHII, yH2I, nHe)
     T  = _temp_unified(p.rho, e, nHe + yHI + yHII + A.HM + A.ne, (yH2I + A.H2II) / R(2))
     K  = _rates_u(T, yHI, yH2I / R(2), Hz, cr, p)
-    cl = _ne_closure(K, yHI, yHII, yH2I, nHe)
+    cl = _ne_closure(K, yHI, yHII, yH2I, nHe, A.ne)
     return (; T, K, cl, zt, Tc, c1, Hz, nHe)
 end
 
@@ -244,25 +254,113 @@ its opacity must be `:ra04` or `:jeans`.
     return _unified_core(Y0, at, p, R(dt), R(rtol), itcap, HDI_m, mh, Val(D), Val(TR))
 end
 
-# type-stable integration loop (function barrier: N is a type parameter)
-@inline function _unified_core(Y::SVector{N,R}, atolv, p, dt, rtol, itcap, HDI_m, mh, ::Val{D}, ::Val{TR}) where {N,R,D,TR}
+# ── linear-invariant elimination ────────────────────────────────────────────────────────────────────
+# H nuclei  l_H . y = HI + HII + H2 + HD/3   and D nuclei  l_D . y = DI/2 + HD/3  are exact linear invariants of the
+# stoichiometric RHS (l . F == 0).  The Rosenbrock increments are therefore taken in the (N - #invariants)-dimensional
+# subspace  k = P z  that satisfies  l . k = 0  BY CONSTRUCTION: the invariants are conserved to one Float32 round-off per
+# step instead of eps x cond(W) (the 27 % D drift in the LTE-stiff core), and the linear system is 5x5 instead of 7x7.
+# Which species is eliminated is a pivot choice (the largest H-bearing species / the larger of DI/2, HD/3, so the
+# subtraction never cancels); it only selects the basis, not the solution.
+@inline _lH(i, ::Val{N}) where {N} = i <= 3 ? 1.0 : (N == 7 && i == 5 ? 1 / 3 : 0.0)
+@inline _lD(i) = i == 4 ? 0.5 : (i == 5 ? 1 / 3 : 0.0)
+
+@inline function _elim_indices(Y::SVector{N,R}) where {N,R}
+    mH = (Y[1] >= Y[2]) & (Y[1] >= Y[3]) ? 1 : ((Y[2] >= Y[3]) ? 2 : 3)
+    mD = N == 7 ? ((Y[4] / R(2) >= Y[5] / R(3)) ? 4 : 5) : 0
+    return mH, mD
+end
+@inline function _free_index(j, mH, mD)           # j-th index not in {mH, mD}
+    lo = mD == 0 ? mH : min(mH, mD); hi = mD == 0 ? N_BIG : max(mH, mD)
+    f = j; f += (f >= lo); f += (f >= hi)
+    return f
+end
+const N_BIG = 1000
+@inline function _pmat(mH, mD, ::Val{N}, ::Type{R}) where {N,R}
+    M = N == 7 ? 5 : 4
+    ndim = N
+    # rows of P not equal to mH: free rows are unit; row mD = -(l_D[other]/l_D[mD]) e_other
+    @inline prow(i, j) = begin
+        f = _free_index(j, mH, mD)
+        if i == mD
+            other = 9 - mD
+            return f == other ? -R(_lD(other) / _lD(mD)) : zero(R)
+        end
+        return (i == f) ? one(R) : zero(R)
+    end
+    P = SMatrix{N,M,R}(ntuple(idx -> begin
+        i = (idx - 1) % N + 1; j = (idx - 1) ÷ N + 1
+        if i == mH
+            acc = zero(R)
+            for k in 1:N
+                k == mH && continue
+                acc += R(_lH(k, Val(N))) * prow(k, j)
+            end
+            -acc / R(_lH(mH, Val(N)))
+        else
+            prow(i, j)
+        end
+    end, Val(N * M)))
+    Q = SMatrix{M,N,R}(ntuple(idx -> begin
+        j = (idx - 1) % M + 1; i = (idx - 1) ÷ M + 1
+        (_free_index(j, mH, mD) == i) ? one(R) : zero(R)
+    end, Val(M * N)))
+    return P, Q
+end
+
+# F and its Jacobian wrt the free increments z (Y + P z), one forward-mode pass with M partials
+struct _UTag end
+@inline function _rhs_jac(Y::SVector{N,R}, P::SMatrix{N,M,R}, p) where {N,M,R}
+    TG = typeof(ForwardDiff.Tag(_rhs_u, R))
+    z = SVector{M}(ntuple(j -> ForwardDiff.Dual{TG}(zero(R), ForwardDiff.Partials{M,R}(ntuple(k -> k == j ? one(R) : zero(R), Val(M)))), Val(M)))
+    Yd = SVector{N}(ntuple(i -> Y[i] + sum(ntuple(j -> P[i, j] * z[j], Val(M))), Val(N)))
+    Fd = _rhs_u(Yd, p)
+    F = SVector{N,R}(ntuple(i -> ForwardDiff.value(Fd[i]), Val(N)))
+    J = SMatrix{N,M,R}(ntuple(idx -> (i = (idx - 1) % N + 1; j = (idx - 1) ÷ N + 1; ForwardDiff.partials(Fd[i], j)), Val(N * M)))
+    return F, J
+end
+
+# type-stable integration loop (function barrier: N is a type parameter).
+# ROS2 (Verwer; a Rosenbrock-W method: second order for ANY matrix J), so the Jacobian is re-evaluated only when the
+# previous step was rejected or it is `jmax` accepted steps old; W = I - gamma h J is re-formed every step with the
+# current h.  The error estimate (not the Jacobian age) decides acceptance, so a stale J can only cost steps, never accuracy.
+@inline function _unified_core(Y::SVector{N,R}, atolv, p, dt, rtol, itcap, HDI_m, mh, ::Val{D}, ::Val{TR};
+                               jmax::Int = _JMAX) where {N,R,D,TR}
     deuterium = N == 7
+    M = deuterium ? 5 : 4
     γ = one(R) + one(R) / sqrt(R(2)); rt = rtol
-    ttot = zero(R); h = dt; iter = 0; nrej = 0
+    ttot = zero(R); h = dt; iter = 0; nrej = 0; njac = 0
+    mH0, mD0 = _elim_indices(Y)
+    P, Q = _pmat(mH0, mD0, Val(N), R)
+    Jf = zero(SMatrix{N,M,R}); jage = jmax        # force an evaluation at the first step
+    lastrej = false
     while ttot < dt && iter < itcap
         iter += 1
         h = min(h, dt - ttot)
-        F0 = _rhs_u(Y, p); J = _jac_u(Y, p)
+        F0, Jn = if (jage >= jmax) | lastrej
+            if jage > 0 | (iter == 1)               # a rejected step with a fresh J keeps it
+                mH, mD = _elim_indices(Y)
+                P, Q = _pmat(mH, mD, Val(N), R)
+                njac += 1; jage = 0
+                _rhs_jac(Y, P, p)
+            else
+                _rhs_u(Y, p), Jf
+            end
+        else
+            _rhs_u(Y, p), Jf
+        end
+        Jf = Jn
         s  = _scales(Y, atolv)
-        Js = _scale_jac(J, s)
-        W  = _ident(Val(N), R) - (γ * h) * Js
-        k1h = W \ (h .* F0 ./ s); k1 = s .* k1h
+        sz = Q * s                                  # scales of the free species (Q is a 0/1 selector)
+        Jr = Q * Jf                                 # M x M
+        Jrs = SMatrix{M,M,R}(ntuple(idx -> (i = (idx - 1) % M + 1; j = (idx - 1) ÷ M + 1; Jr[i, j] * sz[j] / sz[i]), Val(M * M)))
+        W  = _ident(Val(M), R) - (γ * h) * Jrs
+        k1h = W \ (h .* (Q * F0) ./ sz); k1 = P * (sz .* k1h)
         y1 = Y + k1
         ok = _allpos(y1)
         ynew = Y; err = zero(Y)
         if ok
             F1 = _rhs_u(y1, p)
-            k2h = W \ (h .* F1 ./ s - R(2) .* k1h); k2 = s .* k2h
+            k2h = W \ (h .* (Q * F1) ./ sz - R(2) .* k1h); k2 = P * (sz .* k2h)
             ynew = Y + R(1.5) .* k1 + R(0.5) .* k2
             err  = R(0.5) .* (k1 + k2)
             ok = _allpos(ynew)
@@ -274,7 +372,8 @@ end
                 # round-off-aware weight: solving W k = r has relative error ~ eps * cond(W) ~ eps (1 + gamma h |J_i|_1);
                 # capped at 10 rtol so that a noise-dominated estimate can never make the test vacuous
                 rown = zero(R)
-                for j in 1:N; rown += abs(Js[i, j]); end
+                for j in 1:M; rown += abs(Jf[i, j]) * sz[j]; end
+                rown /= s[i]
                 sc = atolv[i] + (rt + min(R(8) * eps(R) * (one(R) + γ * h * rown), R(10) * rt)) * max(abs(Y[i]), abs(ynew[i]))
                 acc += (err[i] / sc)^2
                 if (err[i] / sc)^2 > worst; worst = (err[i] / sc)^2; iw = i; end
@@ -282,19 +381,21 @@ end
             en = sqrt(acc / R(N - 1))
             TR && println("   worst comp ", iw, " frac ", worst / acc)
         end
-        TR && println("step ", iter, " h/dt=", h / R(dt), " en=", en, " ok=", ok, " y=", Y)
+        TR && println("step ", iter, " h/dt=", h / R(dt), " en=", en, " ok=", ok, " jage=", jage, " y=", Y)
         if isfinite(en) && en <= one(R)
-            Y = ynew; ttot += h
+            Y = ynew; ttot += h; jage += 1; lastrej = false
             fac = en > zero(R) ? R(0.9) * en^R(-0.5) : R(5)
         else
-            nrej += 1; fac = R(0.25)
+            nrej += 1; lastrej = true
+            fac = isfinite(en) ? max(R(0.9) * en^R(-0.5), R(0.2)) : R(0.25)    # error-based shrink when the error is known
+            fac = min(fac, R(0.5))
         end
         h = h * clamp(fac, R(0.2), R(5))
     end
     HDo = deuterium ? Y[5] * mh : HDI_m
     if D
         return (; e = Y[N-1], HII_m = Y[2]*mh, H2I_m = Y[3]*mh, HDI_m = HDo, consumed = ttot,
-                iterations = iter, rejected = nrej, HI = Y[1], DI = deuterium ? Y[4] : zero(R))
+                iterations = iter, rejected = nrej, jacobians = njac, HI = Y[1], DI = deuterium ? Y[4] : zero(R))
     end
     return Y[N-1], Y[2] * mh, Y[3] * mh, HDo, ttot
 end
