@@ -105,7 +105,8 @@ end
 end
 @scalarkernel k55
 
-# ── k56  DI + HM --> HDI + e  (Miller et al 2012; identical to k8) ──────────
+# ── k56  DI + HM --> HDI + e  (isotope-independent total AD rate: Miller et al 2012, PhRvA 86, 032714 (2012PhRvA..86c2714M,
+#    refereed); identical to k8) ──────────
 # k8: HI + HM --> H2I* + e  (Kreckel et al 2010, Science 329 69)
 @inline function k56(T::Real)
     R = typeof(T)

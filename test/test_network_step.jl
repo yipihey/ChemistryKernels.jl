@@ -50,7 +50,8 @@ using ChemistryKernels: network_step, equilibrium_HM, equilibrium_H2II, equilibr
     DIIp = equilibrium_DII(yDI,yde,yHI,yHII,yH2I,yHDI, k.k1,k.k2,k.k50,k.k51,k.k52,k.k53)
     @test isapprox(out.yDII, max(DIIp,0.0); rtol=1e-12)
 
-    HDIp = 3*(k.k52*yDII*yH2I/2/2 + k.k54*yDI*yH2I/2/2 + 2*k.k56*yDI*yHM/2)*dt + yHDI
+    # D + H- -> HD + e: n_D = yDI/2, so 3 k56 n_D n_HM = 3 k56 yDI yHM / 2 (the factor 2 of the old network is gone)
+    HDIp = 3*(k.k52*yDII*yH2I/2/2 + k.k54*yDI*yH2I/2/2 + k.k56*yDI*yHM/2)*dt + yHDI
     HDIp /= 1 + (k.k53*yHII + k.k55*yHI)*dt
     @test isapprox(out.yHDI, max(HDIp,0.0); rtol=1e-12)
 

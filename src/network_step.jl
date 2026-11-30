@@ -277,8 +277,9 @@ transcription for standalone callers.
         DIIp = equilibrium_DII(yDI, yde, yHI, yHII, yH2I, yHDI,
                                k1, k2, k50, k51, k52, k53)
         # 3) HDI (OLD DI,DII)
+        # D + H- -> HD + e: n_D = yDI/2, so 3 k56 n_D n_HM = 3 k56 yDI yHM / 2 (this was 2x too large before)
         sc = three*(k52*yDII*yH2I/two/two + k54*yDI*yH2I/two/two +
-                    two*k56*yDI*yHM/two)
+                    k56*yDI*yHM/two)
         ac = k53*yHII + k55*yHI
         HDIp = (sc*dt + yHDI) / (one(R) + ac*dt)
     else
