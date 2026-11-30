@@ -8,6 +8,7 @@ const MH = CK.MH; const KB = CK.KBOLTZ; const FH = 0.755; const G = 6.674e-8; co
 const H0 = 100h * 1e5 / 3.0857e24; Hz(z) = H0 * sqrt(Om * (1 + z)^3 + OL)
 nHm(z) = 0.76 * 0.0488911 * h^2 * 1.87847e-29 / 1.6735e-24 * (1 + z)^3
 const YR = 3.15576e7
+const SOLVER = Symbol(get(ENV, "CK_SOLVER", "subcycle"))   # :subcycle = the default, :legacy = the pre-2026-11-29 default
 eint(T) = KB * T / ((2 / 3) * 1.22 * MH)
 Tof(e) = e * (2 / 3) * 1.22 * MH / KB
 
@@ -21,7 +22,7 @@ function run_default(cs)          # batch, CPU backend, Float32, same kwargs as 
         c = cs[i]
         r = Float32[c.rho]; e = Float32[c.e]; hh = Float32[c.HII]; mm = Float32[c.H2]; dd = Float32[c.HD]
         CK.solve_chem_device!(r, e, hh, mm, dd; deuterium = true, a_value = 1 / (1 + c.z), dt = c.dt, density_units = 1.0, length_units = 1.0, time_units = 1.0,
-                              hubble = 100h, Om = Om, OL = OL, fh = FH, dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32)
+                              hubble = 100h, Om = Om, OL = OL, fh = FH, dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER)
         out[i] = (Float64(e[1]), Float64(hh[1]), Float64(mm[1]), Float64(dd[1]))
     end
     return out
@@ -114,16 +115,16 @@ function partB(snapfile, dlna, nper)
 end
 
 # ---------------- C) one-zone free-fall collapse, prescribed rho(t) (drho/dt = rho/t_ff), same dt ladder for both
-function collapse(dtfrac_ff; solver, T = 300.0, xe = 2.0e-4, fH2 = 5e-4, fHD = 5e-8)
+function collapse(dtfrac_ff; solver, T = 300.0, xe = 2.0e-4, fH2 = 5e-4, fHD = 5e-8, marks = [1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8])
     z = 21.7; rho = 1.0 * MH / 0.76
     e = eint(T); HII = xe * 0.76 * rho; H2 = fH2 * rho; HD = fHD * rho
-    marks = [1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8]; mi = 1; res = []
+    mi = 1; res = []
     while mi <= length(marks)
         tff = sqrt(3pi / (32G * rho)); dt = dtfrac_ff * tff
         if solver === :default
             r = Float32[rho]; ee = Float32[e]; hh = Float32[HII]; mm = Float32[H2]; dd = Float32[HD]
             CK.solve_chem_device!(r, ee, hh, mm, dd; deuterium = true, a_value = 1 / (1 + z), dt = dt, density_units = 1.0, length_units = 1.0, time_units = 1.0, hubble = 100h, Om = Om, OL = OL, fh = FH,
-                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32)
+                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER)
             e, HII, H2, HD = Float64(ee[1]), Float64(hh[1]), Float64(mm[1]), Float64(dd[1])
         else
             e, HII, H2, HD = CK.evolve_cell_unified(rho, e, HII, H2, HD, dt, z; hubble = 100h, Om = Om, OL = OL, fh = FH, deuterium = true, rtol = 1e-6, itcap = 10^7)[1:4]
@@ -158,7 +159,7 @@ function igm(dlna; solver, start)
         if solver === :default
             r = Float32[rho]; ee = Float32[e]; hh = Float32[HII]; mm = Float32[H2]; dd = Float32[HD]
             CK.solve_chem_device!(r, ee, hh, mm, dd; deuterium = true, a_value = 1 / (1 + z), dt = dt, density_units = 1.0, length_units = 1.0, time_units = 1.0, hubble = 100h, Om = Om, OL = OL, fh = FH,
-                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32)
+                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER)
             e, HII, H2, HD = Float64(ee[1]), Float64(hh[1]), Float64(mm[1]), Float64(dd[1])
         else
             e, HII, H2, HD = CK.evolve_cell_unified(rho, e, HII, H2, HD, dt, z; hubble = 100h, Om = Om, OL = OL, fh = FH, deuterium = true, rtol = 1e-6, itcap = 10^7)[1:4]
@@ -181,6 +182,19 @@ function partD()
     end
 end
 
+function partE()   # one-zone free fall n_H = 1 -> 1e16 (both default dt ladders), default vs unified f64
+    println("=== E) one-zone free-fall collapse n_H = 1 -> 1e16, solver = ", SOLVER)
+    mk = [1e2, 1e4, 1e6, 1e8, 1e10, 1e12, 1e14, 1e16]
+    for fr in (1e-2, 1e-3)
+        a = collapse(fr; solver = :default, marks = mk); b = collapse(fr; solver = :ref, marks = mk)
+        @printf("  dt = %.0e t_ff:  n_H | T def/ref | x_e | f_H2 | f_HD | rel err T, xe, xH2, xHD\n", fr)
+        for i in eachindex(a)
+            @printf("   %.0e | %9.1f %9.1f | %.2e %.2e | %.2e %.2e | %.2e %.2e | %.1e %.1e %.1e %.1e\n", a[i][1], a[i][2], b[i][2], a[i][3], b[i][3], a[i][4], b[i][4], a[i][5], b[i][5],
+                    relerr(a[i][2], b[i][2]), relerr(a[i][3], b[i][3]), relerr(a[i][4], b[i][4]), relerr(a[i][5], b[i][5]))
+        end
+    end
+end
+
 if abspath(PROGRAM_FILE) == @__FILE__
     println("threads=", Threads.nthreads())
     base = "/zpool/nvme/data/tabel_scratch/deepzoom/gas/deep/n3/s3_c19_j32/s3_c19_j32/"
@@ -192,4 +206,5 @@ if abspath(PROGRAM_FILE) == @__FILE__
     end
     "C" in parts && partC()
     "D" in parts && partD()
+    "E" in parts && partE()
 end
