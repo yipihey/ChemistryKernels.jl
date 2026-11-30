@@ -13,6 +13,9 @@ ChemOracle.set_flags!(); Ts = ChemOracle.tgrid()
   for rn in ("k50","k51","k52","k53","k54","k55","k56")
     Tall = collect(Ts)
     refall = [ChemOracle.rate(rn, t) for t in Tall]
+    # k56 (D + H- -> HD + e) = 0.5 x the H + H- rate k8 (Glover & Abel 2008, MNRAS 388, 1627, Table 3 reaction 54: k54 = 0.5 k2, uniform
+    # branching of the heteronuclear channel).  Grackle's k56 is the full k8 (factor-2 convention difference by design).
+    rn == "k56" && (refall = 0.5 .* refall)
     # Grackle's k55=1.08e-22 branch is a numerical sentinel, not the
     # Shavitt/Galli-Palla fit. Compare the shared fit above its 200 K boundary.
     keep = if rn == "k50"

@@ -87,7 +87,7 @@ end
 
 # Default fast solver (subcycle_full.jl): all physics always on, deuterium by compile-time Val.
 @kernel function _evolve_k_default!(e, HII, H2I, HDI, @Const(rho), du, vu2, tu, dt, z, hubble, Om, OL, fh,
-                                    hexp, aoa, hdc, itcap, dtfrac, dv::Val{DD}) where {DD}
+                                    hexp, aoa, hdc, itcap, etol, dv::Val{DD}) where {DD}
     i = @index(Global)
     @inbounds begin
         T = eltype(e)
@@ -95,7 +95,7 @@ end
         en, hii, h2, hd, _ = evolve_cell_default(rho[i] * du, e[i] * vu2, HII[i] * du, H2I[i] * du, hd_in,
                                                  dt * tu, z; hubble = hubble, Om = Om, OL = OL, fh = fh,
                                                  deuterium = DD, hubble_expansion = hexp, adot_over_a = aoa,
-                                                 highdens = hdc, itcap = itcap, dtfrac = dtfrac)
+                                                 highdens = hdc, itcap = itcap, etol = etol)
         e[i] = en / vu2; HII[i] = hii / du; H2I[i] = h2 / du
         DD && (HDI[i] = hd / du)
     end
@@ -298,7 +298,7 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
                             dtfrac::Real = 0.1, itcap::Int = _SUB_ITMAX, workgroup_size::Int = 0,
                             dense::Bool = false, planck_radiation::Bool = false, radiative_cooling::Bool = true,
                             helium_cooling::Bool = false, highdens = nothing,
-                            solver::Symbol = :subcycle, rtol::Real = 1.0e-3,
+                            solver::Symbol = :subcycle, rtol::Real = 1.0e-3, etol::Real = 0.02,
                             backend::Symbol = :cuda, precision::Type = Float64)
     n  = length(rho)
     P  = precision
@@ -325,7 +325,7 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
         k! = workgroup_size > 0 ? _evolve_k_default!(be, workgroup_size) : _evolve_k_default!(be)
         d_HDI = deut ? HDI : device_zeros(be, P, (n,))
         k!(e_int, HII, H2I, d_HDI, rho, du, vu2, tu, P(dt), z, P(hubble), P(Om), P(OL), P(fh),
-           hubble_expansion, P(adot_over_a), hdc, itcap, P(dtfrac), Val(deut); ndrange = n)
+           hubble_expansion, P(adot_over_a), hdc, itcap, P(etol), Val(deut); ndrange = n)
         KA.synchronize(be)
         return nothing
     end

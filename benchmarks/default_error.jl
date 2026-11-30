@@ -9,6 +9,7 @@ const H0 = 100h * 1e5 / 3.0857e24; Hz(z) = H0 * sqrt(Om * (1 + z)^3 + OL)
 nHm(z) = 0.76 * 0.0488911 * h^2 * 1.87847e-29 / 1.6735e-24 * (1 + z)^3
 const YR = 3.15576e7
 const SOLVER = Symbol(get(ENV, "CK_SOLVER", "subcycle"))   # :subcycle = the default, :legacy = the pre-2026-11-29 default
+const ETOL = parse(Float64, get(ENV, "CK_ETOL", "0.02"))   # :subcycle error tolerance (embedded ROS2 estimate)
 eint(T) = KB * T / ((2 / 3) * 1.22 * MH)
 Tof(e) = e * (2 / 3) * 1.22 * MH / KB
 
@@ -22,7 +23,7 @@ function run_default(cs)          # batch, CPU backend, Float32, same kwargs as 
         c = cs[i]
         r = Float32[c.rho]; e = Float32[c.e]; hh = Float32[c.HII]; mm = Float32[c.H2]; dd = Float32[c.HD]
         CK.solve_chem_device!(r, e, hh, mm, dd; deuterium = true, a_value = 1 / (1 + c.z), dt = c.dt, density_units = 1.0, length_units = 1.0, time_units = 1.0,
-                              hubble = 100h, Om = Om, OL = OL, fh = FH, dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER)
+                              hubble = 100h, Om = Om, OL = OL, fh = FH, dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER, etol = ETOL)
         out[i] = (Float64(e[1]), Float64(hh[1]), Float64(mm[1]), Float64(dd[1]))
     end
     return out
@@ -124,7 +125,7 @@ function collapse(dtfrac_ff; solver, T = 300.0, xe = 2.0e-4, fH2 = 5e-4, fHD = 5
         if solver === :default
             r = Float32[rho]; ee = Float32[e]; hh = Float32[HII]; mm = Float32[H2]; dd = Float32[HD]
             CK.solve_chem_device!(r, ee, hh, mm, dd; deuterium = true, a_value = 1 / (1 + z), dt = dt, density_units = 1.0, length_units = 1.0, time_units = 1.0, hubble = 100h, Om = Om, OL = OL, fh = FH,
-                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER)
+                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER, etol = ETOL)
             e, HII, H2, HD = Float64(ee[1]), Float64(hh[1]), Float64(mm[1]), Float64(dd[1])
         else
             e, HII, H2, HD = CK.evolve_cell_unified(rho, e, HII, H2, HD, dt, z; hubble = 100h, Om = Om, OL = OL, fh = FH, deuterium = true, rtol = 1e-6, itcap = 10^7)[1:4]
@@ -159,7 +160,7 @@ function igm(dlna; solver, start)
         if solver === :default
             r = Float32[rho]; ee = Float32[e]; hh = Float32[HII]; mm = Float32[H2]; dd = Float32[HD]
             CK.solve_chem_device!(r, ee, hh, mm, dd; deuterium = true, a_value = 1 / (1 + z), dt = dt, density_units = 1.0, length_units = 1.0, time_units = 1.0, hubble = 100h, Om = Om, OL = OL, fh = FH,
-                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER)
+                                  dtfrac = 0.1, itcap = 5000, backend = :cpu, precision = Float32, solver = SOLVER, etol = ETOL)
             e, HII, H2, HD = Float64(ee[1]), Float64(hh[1]), Float64(mm[1]), Float64(dd[1])
         else
             e, HII, H2, HD = CK.evolve_cell_unified(rho, e, HII, H2, HD, dt, z; hubble = 100h, Om = Om, OL = OL, fh = FH, deuterium = true, rtol = 1e-6, itcap = 10^7)[1:4]

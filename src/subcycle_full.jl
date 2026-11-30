@@ -5,25 +5,45 @@
 #     (LTE detailed-balance limit), k1r, Jeans-length H2/HD opacity (underflow-free `jeans_length`), CIE, helium CIE stages,
 #     Compton, gamma_eff in the T inversion (`_temp_unified`), chemical heating/cooling of the H2 formation/dissociation
 #     channels (H-, H2+, 3-body, HeH+) and 13.6 eV ionisation heating, all charged from the reaction rates.
-#   * integrator = linearly-implicit (Rosenbrock-Euler / W-method) steps on the stiff, energy-coupled triple u = (HII, H2, e)
-#     with a 3x3 Jacobian (analytic in the species, one finite difference in T for the rates and the cooling), so the stiff
-#     H2 <-> 3H pair (three-body formation vs H-impact dissociation), the ionisation pair (collisional ionisation vs
-#     three-body recombination = Saha) and the Compton coupling relax to their equilibria AUTOMATICALLY: there is no
-#     equilibrium closure, no Saha closure and no implicit/explicit Compton switch.
-#   * step control = relative change of (HII, H2 above a floor, e) per sub-step <= dtfrac, by re-solving the same linear
-#     system with a smaller step (the Jacobian is reused); a non-positive trial state is just a too-large step.
-#   * deuterium: (DI, HD) is a 2x2 linear system (D+ eliminated algebraically) solved backward-Euler: stiff D<->HD exchange
-#     tends to its equilibrium; D + H- -> HD uses the network's mass-equivalent convention (the old factor 2 is gone).
+#   * integrator = ROS2 (Verwer; L-stable Rosenbrock-W, second order for ANY Jacobian) on the stiff, energy-coupled state (HII, H2, e, HD),
+#     with a forward-mode AD Jacobian (4 partials, one pass) formed lazily (only after a failed step, then reused for _FULL_JMAX sub-steps).
+#     The H2 <-> 3H pair, the ionisation pair, the Compton coupling and the D <-> HD exchange relax to their equilibria AUTOMATICALLY: no
+#     equilibrium closure, no Saha closure, no implicit/explicit Compton switch.
+#   * step control = the embedded first-order solution (y + k1): error estimate (k1 + k2)/2 in units of the scales of (HII, H2 above 1e-4 H,
+#     e, HD above _FULL_HDFLOOR of the D nuclei) <= etol; a rejected step is re-solved smaller (no fixed number of shrinks: unstable H2 growth
+#     modes of the three-body regime need lambda*dt < ~0.5).  The old rule "relative change <= dtfrac" accepted steps that sat on a period-2
+#     limit cycle of the linearly-implicit Euler step (5000 sub-steps = the itcap) and, after 6 failed shrinks, held a clamped state for the
+#     whole call (H2 -> 0, e wrong by 30 %): both were invisible to a change-based controller.
+#   * deuterium: D nuclei conserved (DI = 2 (D_t - HD/3)), D+ eliminated algebraically; D + H- -> HD uses the network's mass-equivalent
+#     convention (1.5 k56 yDI yHM) and k56 = 0.5 k8 (Glover & Abel 2008, MNRAS 388, 1627; see rates_deuterium.jl).
 # H nuclei are conserved exactly (HI is the remainder).  Pure, allocation-free, GPU-safe.
 
 using StaticArrays: SVector, SMatrix, lu
+using ForwardDiff
 
 export evolve_cell_default
 
-const _FULL_JMAX = 4              # sub-steps a Jacobian is reused (Rosenbrock-W)
+const _FULL_JMAX = 16              # sub-steps a Jacobian is reused (Rosenbrock-W)
+const _FULL_STIFF = 100.0          # a failed step with error estimate > _FULL_STIFF * etol (or inadmissible) triggers a Jacobian
 const _FULL_NTRY = 6              # step-size re-solves per sub-step (Jacobian reused)
+const _FULL_HDFLOOR = 1.0e-8     # HD below this fraction of the D budget is not resolved by the step control
 const _FULL_TINY = 1.0e-20
 const _DT_FD     = 0.02           # relative T step of the finite difference dF/dT (only a Jacobian: any value gives the same fixed point)
+
+# T inversion of unified.jl's `_temp_unified`, iterated to convergence (the fixed point is contractive: gamma_eff changes slowly with T)
+# instead of a fixed 10 passes: same fixed point to 4 eps, typically 2-3 passes (each pass = exp + expm1, also differentiated under AD).
+@inline function _temp_default(rho, e, n_no_h2, nH2)
+    R = typeof(e); kB = R(KBOLTZ)
+    T = rho * e / (kB * (R(1.5) * n_no_h2 + R(2.5) * nH2))
+    T = max(T, R(MIN_TEMPERATURE))
+    for _ in 1:10
+        Tn = max(rho * e / (kB * (R(1.5) * n_no_h2 + _cv_h2(T) * nH2)), R(MIN_TEMPERATURE))
+        done = abs(_val(Tn) - _val(T)) <= R(4) * eps(R) * _val(Tn)
+        T = Tn
+        done && break
+    end
+    return T
+end
 
 # rates with the deuterium switch carried in the TYPE (Val), so the NamedTuple type is concrete on the GPU (unified.jl's `p.deut` is a value)
 @inline function _rates_full(T, yHI, nH2, Hz, cr, p, ::Val{DD}) where {DD}
@@ -104,23 +124,24 @@ end
 # ── the sub-cycler ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 """
     evolve_cell_default(rho, e, HII_m, H2I_m, HDI_m, dt, z; hubble, Om, OL, fh, deuterium, hubble_expansion,
-                        adot_over_a, highdens = HighDensity(), itcap, dtfrac) -> (e, HII_m, H2I_m, HDI_m, consumed)
+                        adot_over_a, highdens = HighDensity(), itcap, etol) -> (e, HII_m, H2I_m, HDI_m, consumed)
 
 Primordial gas (H, He, D), all physics always on, one linearly-implicit scheme in every limit (see the file header).
-Same contract as `evolve_cell`.  `dtfrac` = largest relative change of HII, H2 (above 1e-4 of the H nuclei) and e per sub-step.
+Same contract as `evolve_cell`.  `etol` = tolerance of the embedded error estimate of one ROS2 step, in units of the scales of (HII, H2 above
+1e-4 of the H nuclei, e, HD above 1e-4 D): the accuracy knob (error vs the converged solution ~ etol/5 .. etol; 0.02 default).
 """
 @inline function evolve_cell_default(rho, e, HII_m, H2I_m, HDI_m, dt, z;
                                      hubble = 71.0, Om = 0.27, OL = 0.73, fh = FH_DEFAULT,
                                      deuterium::Bool = false, hubble_expansion::Bool = false,
                                      adot_over_a = NaN, highdens::HighDensity = _HD_DEFAULT,
-                                     itcap::Int = _SUB_ITMAX, dtfrac::Real = 0.1)
+                                     itcap::Int = _SUB_ITMAX, etol::Real = 0.02)
     R = typeof(e); mh = R(MH); tiny = R(_FULL_TINY)
     rho = ifelse(rho > R(1.0e-35), rho, R(1.0e-35))
     e   = ifelse(e > tiny, e, tiny)
     HII_m = ifelse(HII_m > zero(R), HII_m, zero(R)); H2I_m = ifelse(H2I_m > zero(R), H2I_m, zero(R))
     deuterium && (HDI_m = ifelse(HDI_m > zero(R), HDI_m, zero(R)))
     return _full_core(rho, e, HII_m, H2I_m, HDI_m, dt, z, hubble, Om, OL, fh, Val(deuterium), hubble_expansion,
-                      adot_over_a, highdens, itcap, dtfrac)
+                      adot_over_a, highdens, itcap, etol)
 end
 
 # right-hand side as a function of the stiff state u = (x, y, e, HD) with T, the rates and the algebraic closure re-evaluated at u
@@ -128,7 +149,7 @@ end
 @inline function _full_F(u::SVector{4,R}, c, Hz, cr, p, rho, hexp, Hz_ad, Dv::Val{DD}) where {R,DD}
     x = u[1]; y = u[2]; e = u[3]; hd = u[4]
     h = max(c.Hrem - x - y, R(_FULL_TINY))
-    T = _temp_unified(rho, e, c.nHe + h + x + (x + c.ne0), y / R(2))
+    T = _temp_default(rho, e, c.nHe + h + x + (x + c.ne0), y / R(2))
     K = _rates_full(T, h, y / R(2), Hz, cr, p, Dv)
     r = _full_fxyg(x, y, hd, T, K, c, Dv)
     Fe = r.G / rho + R(E_H2_BIND) * r.Fy / (R(2) * rho)
@@ -136,30 +157,31 @@ end
     return SVector{4,R}(r.Fx, r.Fy, Fe, DD ? r.Fhd : zero(R))
 end
 
-# unscaled 4x4 Jacobian of (F_x, F_y, F_e, F_HD) w.r.t. (x, y, e, HD): CENTRAL finite differences of the same RHS (`_full_F`: T, rates and
-# closure re-evaluated), relative step cbrt(eps(R)) (AGENTS.md rule).  Forward-mode AD gives the same J but needs ~255 registers and
-# local memory on the GPU (the unified solver's problem); a one-sided or 2 % step leaves an O(10 %) error in the stiff eigen-direction,
-# i.e. a wrong slow-manifold drift in the LTE regime (verified), which the central difference does not.
-@inline function _full_jac(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv::Val{DD}) where {DD}
-    R = typeof(x)
-    a = cbrt(eps(R))
-    tn = R(_FULL_TINY)
-    hx = a * max(x, tn); hy = a * max(y, tn); he = a * e; hd = a * max(yHD, tn)      # relative to the variable itself: x +- h stays >= 0
-    F(u1, u2, u3, u4) = _full_F(SVector{4,R}(u1, u2, u3, u4), c, Hz, cr, p, rho, hexp, Hz_ad, Dv)
-    cx = (F(x + hx, y, e, yHD) - F(x - hx, y, e, yHD)) / (R(2) * hx)
-    cy = (F(x, y + hy, e, yHD) - F(x, y - hy, e, yHD)) / (R(2) * hy)
-    ce = (F(x, y, e + he, yHD) - F(x, y, e - he, yHD)) / (R(2) * he)
-    if DD
-        cd = (F(x, y, e, yHD + hd) - F(x, y, e, yHD - hd)) / (R(2) * hd)
-        return SMatrix{4,4,R}(cx[1], cx[2], cx[3], cx[4], cy[1], cy[2], cy[3], cy[4], ce[1], ce[2], ce[3], ce[4], cd[1], cd[2], cd[3], cd[4])
-    end
-    return SMatrix{4,4,R}(cx[1], cx[2], cx[3], zero(R), cy[1], cy[2], cy[3], zero(R), ce[1], ce[2], ce[3], zero(R),
-                          zero(R), zero(R), zero(R), -one(R))
+# Jacobian of (F_x, F_y, F_e, F_HD) w.r.t. (x, y, e, HD) in the unscaled variables, by forward-mode AD of `_full_F` (T, rates and the algebraic
+# closure re-evaluated) with ONE pass of 4 partials.  Exact derivatives: a central finite difference in Float32 divides the rounding noise of
+# the near-cancelling net rates (H2 <-> 3H, ionisation pairs, D <-> HD) by the step cbrt(eps) ~ 5e-3 and left O(1e-1) errors in the slow
+# manifold drift of the LTE-stiff cells (CPU vs CUDA p99 4 %, max 76 % in the dense D class; f32 vs f64 p99 1e-2 -> 2e-4 with AD).
+# The Jacobian only enters the linear solves, so (ROS2 being a Rosenbrock-W method) its age never changes the order, only the step count.
+@inline function _full_jac_ad4(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv::Val{DD}) where {DD}
+    R = typeof(x); z = zero(R); o = one(R)
+    TG = typeof(ForwardDiff.Tag(_full_F, R))
+    D4(v, j) = ForwardDiff.Dual{TG}(v, ForwardDiff.Partials{4,R}((j == 1 ? o : z, j == 2 ? o : z, j == 3 ? o : z, j == 4 ? o : z)))
+    F = _full_F(SVector{4}(D4(x, 1), D4(y, 2), D4(e, 3), D4(yHD, 4)), c, Hz, cr, p, rho, hexp, Hz_ad, Dv)
+    pa(i, j) = ForwardDiff.partials(F[i], j)
+    DD && return SMatrix{4,4,R}((pa(1,1), pa(2,1), pa(3,1), pa(4,1), pa(1,2), pa(2,2), pa(3,2), pa(4,2), pa(1,3), pa(2,3), pa(3,3), pa(4,3), pa(1,4), pa(2,4), pa(3,4), pa(4,4)))
+    return SMatrix{4,4,R}((pa(1,1), pa(2,1), pa(3,1), z, pa(1,2), pa(2,2), pa(3,2), z, pa(1,3), pa(2,3), pa(3,3), z, z, z, z, -o))
 end
+# out of line: its register footprint (4-partial duals) then does not enlarge the main loop
+@noinline _full_jac(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv::Val{DD}) where {DD} =
+    _full_jac_ad4(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv)
+
+@inline _full_admissible(x, y, e, hd, Hrem, Dt, ::Type{R}) where {R} =
+    isfinite(x) & isfinite(y) & isfinite(e) & isfinite(hd) & (x >= zero(R)) & (y >= zero(R)) & (e > zero(R)) &
+    (hd >= zero(R)) & (hd <= R(3) * Dt * R(1.0000001)) & (x + y <= Hrem)
 
 @inline function _full_core(rho, e, HII_m, H2I_m, HDI_m, dt, z, hubble, Om, OL, fh, Dv::Val{DD}, hexp,
-                            adot_over_a, hd, itcap, dtfrac) where {DD}
-    R = typeof(e); mh = R(MH); tiny = R(_FULL_TINY); f = R(dtfrac)
+                            adot_over_a, hd, itcap, etol) where {DD}
+    R = typeof(e); mh = R(MH); tiny = R(_FULL_TINY); f = R(etol)
     d = rho / mh
     nHp = R(fh) * d; nHe = (one(R) - R(fh)) * d / R(4)
     z0 = R(z); Hz0 = hubble_z_of(z0; hubble = hubble, Om = Om, OL = OL)
@@ -171,7 +193,7 @@ end
     yHI0 = max((nHp*mh - HII_m - H2I_m - (DD ? HDI_m / R(3) : zero(R))) / mh, tiny)
     Dt = DD ? (R(DTOH_SEED) * yHI0 / R(2) + yHD / R(3)) : zero(R)     # D nuclei (DI/2 + HD/3); D+ is algebraic
     ne_lag = x
-    ttot = zero(R); iter = 0
+    ttot = zero(R); iter = 0; njac = 0; nrs = 0
     dt_next = R(dt)
     one_ = one(R)
     Jc = zero(SMatrix{4,4,R}); jage = 0; jvalid = false; jfresh = false
@@ -187,7 +209,7 @@ end
         # algebraic closure at the start of the sub-step (H-, H2+, He stages from the previous n_e; lagged one sub-step)
         Hrem0 = max(nHp - yHD/R(3), tiny)
         hcur = max(Hrem0 - x - y, tiny)
-        T = _temp_unified(rho, e, nHe + hcur + x + ne_lag, y / R(2))
+        T = _temp_default(rho, e, nHe + hcur + x + ne_lag, y / R(2))
         K = _rates_full(T, hcur, y / R(2), Hz, cr, p, Dv)
         nHeI, nHeII, nHeIII = helium_equilibrium(K.she1, K.she2, K.k3, K.k4, K.k5, K.k6, ne_lag, nHe)
         HM, H2II = _molecular_intermediates(hcur, x, ne_lag, y, K)
@@ -203,11 +225,11 @@ end
         Fe = r0.G * rho_i + eb2 * r0.Fy
         hexp && (Fe -= R(2) * Hz_ad * e)
         sx = max(x, R(1.0e-12)*Hrem); sy = max(y, R(1.0e-4)*Hrem)
-        sd = max(yHD, R(1.0e-4) * R(3) * Dt + tiny)
+        sd = max(yHD, R(_FULL_HDFLOOR) * R(3) * Dt + tiny)
         # the Jacobian is only formed when the step it would serve is not already accurate without it (a step whose relative change
         # is <= dtfrac as an explicit Euler step needs no linearisation; a stiff one fails that test and gets the AD Jacobian)
         if jvalid & (jage >= _FULL_JMAX)
-            Jc = _full_jac(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv)
+            Jc = _full_jac(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv); njac += 1
             jage = 0
         end
         jage += 1
@@ -218,27 +240,46 @@ end
         sv = SVector{4,R}(sx, sy, se, sd)
         dtt = min(rem, dt_next)
         xn = x; yn = y; en = e; hdn = yHD
-        rc = zero(R)
+        rc = zero(R); stuck = false; okl = false
+        gam = one_ + one_ / sqrt(R(2))                 # ROS2 (Verwer): L-stable, second order for ANY J (Rosenbrock-W)
         for itry in 1:_FULL_NTRY
             Js = _scale_jac(Jc, sv)
-            W = _ident(Val(4), R) - dtt * Js
-            du = _lusolve(lu(W; check = false), dtt * Fv)
-            xn = x + du[1]*sx; yn = y + du[2]*sy; en = e + du[3]*se; hdn = DD ? yHD + du[4]*sd : yHD
-            ok = isfinite(xn) & isfinite(yn) & isfinite(en) & isfinite(hdn) & (xn >= zero(R)) & (yn >= zero(R)) & (en > zero(R)) &
-                 (hdn >= zero(R)) & (hdn <= R(3)*Dt*R(1.0000001)) & (xn + yn <= Hrem)
-            rc = ok ? max(abs(du[1]), abs(du[2]), abs(du[3]) * (e / max(e, e1K)), DD ? abs(du[4]) : zero(R)) : R(1.0e30)
+            Wlu = lu(_ident(Val(4), R) - (gam * dtt) * Js; check = false)
+            k1 = _lusolve(Wlu, dtt * Fv)
+            x1 = x + k1[1]*sx; y1 = y + k1[2]*sy; e1 = e + k1[3]*se; d1 = DD ? yHD + k1[4]*sd : yHD
+            ok = _full_admissible(x1, y1, e1, d1, Hrem, Dt, R)
+            xn = x; yn = y; en = e; hdn = yHD; rc = R(1.0e30)
+            if ok
+                F1 = _full_F(SVector{4,R}(x1, y1, e1, d1), c, Hz, cr, p, rho, hexp, Hz_ad, Dv)
+                k2 = _lusolve(Wlu, dtt * SVector{4,R}(F1[1] / sx, F1[2] / sy, F1[3] / se, DD ? F1[4] / sd : zero(R)) - R(2) * k1)
+                du = R(1.5) * k1 + R(0.5) * k2
+                xn = x + du[1]*sx; yn = y + du[2]*sy; en = e + du[3]*se; hdn = DD ? yHD + du[4]*sd : yHD
+                ok = _full_admissible(xn, yn, en, hdn, Hrem, Dt, R)
+                # embedded first-order solution y + k1: error estimate (k1 + k2) / 2, in units of the scales
+                rc = ok ? max(abs(k1[1] + k2[1]), abs(k1[2] + k2[2]), abs(k1[3] + k2[3]) * (e / max(e, e1K)), DD ? abs(k1[4] + k2[4]) : zero(R)) / R(2) : R(1.0e30)
+                isfinite(rc) || (rc = R(1.0e30); ok = false)
+            end
+            okl = ok
             (ok & (rc <= f)) && break
+            nrs += 1
             if itry == _FULL_NTRY
-                ok || (dtt = rem)          # no admissible Newton step even at the smallest dtt: hold the (clamped) state for the rest of the step
+                stuck = true               # not accepted after _FULL_NTRY shrinks: keep shrinking in the next pass (below)
                 break
             end
-            if jfresh
-                dtt = dtt * (ok ? max(R(0.1), R(0.8) * f / rc) : R(0.2))
+            if jfresh | (ok & (rc < R(_FULL_STIFF) * f))    # a mild error is cured by a smaller step: the Jacobian is for stiff failures
+                dtt = dtt * (ok ? max(R(0.1), R(0.9) * sqrt(f / rc)) : R(0.2))
             else
-                Jc = _full_jac(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv)    # first failure: linearise and re-solve at the same dtt
+                njac += 1; Jc = _full_jac(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv)    # first failure: linearise and re-solve at the same dtt
                 jvalid = true; jage = 1; jfresh = true
             end
         end
+        if stuck
+            if dtt > R(1.0e-10) * dt
+                dt_next = R(0.2) * dtt     # state and time unchanged; the next pass retries a 5x smaller step (the unstable H2/HD growth
+                continue                   # modes of the three-body regime need lambda*dt < ~0.5: no fixed number of shrinks suffices)
+            end
+            okl || (dtt = rem)             # last resort (dtt < 1e-10 dt, no admissible step): hold the clamped state for the rest;
+        end                                # an admissible step whose error estimate is still > tolerance is accepted
         # final safeguard (positivity / conservation: the only clamps)
         xn = clamp(isfinite(xn) ? xn : x, tiny, Hrem); yn = clamp(isfinite(yn) ? yn : y, zero(R), Hrem - xn)
         en = (isfinite(en) & (en > tiny)) ? en : e
@@ -246,8 +287,8 @@ end
         ne_lag = xn + ne0
         x = xn; y = yn; e = en; yHD = hdn
         ttot = _advance_subcycle_time(ttot, dtt, dt)
-        dt_next = dtt * min(R(4), max(R(0.5), R(0.9) * f / max(rc, R(1.0e-6))))
+        dt_next = dtt * min(R(4), max(R(0.5), R(0.9) * sqrt(f / max(rc, R(1.0e-6)))))
     end
-    return e, x*mh, y*mh, (DD ? yHD*mh : HDI_m), ttot, iter
+    return e, x*mh, y*mh, (DD ? yHD*mh : HDI_m), ttot, iter, njac, nrs
 end
 

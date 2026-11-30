@@ -105,9 +105,15 @@ end
 end
 @scalarkernel k55
 
-# ── k56  DI + HM --> HDI + e  (isotope-independent total AD rate: Miller et al 2012, PhRvA 86, 032714 (2012PhRvA..86c2714M,
-#    refereed); identical to k8) ──────────
-# k8: HI + HM --> H2I* + e  (Kreckel et al 2010, Science 329 69)
+# ── k56  DI + HM --> HDI + e  (associative detachment, per D atom and H- ion; cm^3 s^-1) ──────────
+#    k56 = 0.5 k8, with k8 (H + H- -> H2 + e, Kreckel et al. 2010, Science 329, 69) the H + H- rate.  Convention (Glover & Abel 2008,
+#    MNRAS 388, 1627, 2008MNRAS.388.1627G, Table 3 reactions 54-55, "D + H- -> HD + e-: k54 = 0.5 k2"; table note 35: "same as the
+#    corresponding H reaction, with branching ratio assumed uniform", the procedure of Stancil, Lepp & Dalgarno 1998, ApJ 509, 1,
+#    1998ApJ...509....1S, for deuterated analogues where a deuteron adds distinguishable outcomes): the heteronuclear entrance
+#    channels D + H- and H + D- each get half of the H + H- rate.  The isotope-independent total rate of Miller et al. 2012,
+#    PhRvA 86, 032714 (2012PhRvA..86c2714M) is for the HOMONUCLEAR pairs H- + H and D- + D (-> H2, D2) and does not cover D + H-.
+#    k56 multiplies n_D n_HM (number densities); in the network's mass-equivalent convention (n_D = yDI/2, yHD = 3 n_HD) the HD
+#    source is 3 k56 n_D n_HM = 1.5 k56 yDI yHM (network_step / unified / default).
 @inline function k56(T::Real)
     R = typeof(T)
     num = R(1.35e-9) * (T^R(9.8493e-2)  +
@@ -116,6 +122,6 @@ end
     den = R(1.0) + R(6.191e-3)  * T^R(1.0461) +
                    R(8.9712e-11) * T^R(3.0424) +
                    R(3.2576e-14) * T^R(3.7741)
-    return num / den
+    return R(0.5) * num / den
 end
 @scalarkernel k56

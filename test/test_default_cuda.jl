@@ -30,11 +30,13 @@ using CUDA
         dec = abs.(ge .- c[1]) ./ c[1]; dmc = abs.(gm .- c[3]) ./ (rho .* fh)
         def = abs.(c[1] .- ref[1]) ./ ref[1]; dmf = abs.(c[3] .- ref[3]) ./ (rho .* fh)
         @info "$kind" cpu_vs_cuda_e_max = maximum(dec) p99 = sort(dec)[253] h2_max = maximum(dmc) f32_vs_f64_e_max = maximum(def) p99f = sort(def)[253] h2f = maximum(dmf)
-        # igm/halo: CPU == CUDA to 4e-7 / 4e-5, f32 == f64 to 1e-5 / 1e-4.  The core batch uses ONE dt for 8 decades of density
-        # (dt = 0.01 t_ff of the median cell, i.e. up to ~1 t_ff for the densest cells) in the LTE-stiff regime, where the
-        # final state is the root of a steeply T-dependent equilibrium (d ln x_H2 / d ln T ~ 80): rtol = 1e-3 sets the accuracy
-        # (~2 rtol vs the converged solution in f32 and f64 alike) and f32 round-off sits on top.
-        tol = (2e-2, 1e-1, 5e-2)
+        # CPU == CUDA (same f32 algorithm, AD Jacobian, ROS2 with embedded error control): measured max / p99 over 256 cells
+        #   igm 3e-7 / 1e-7, halo 1e-3 / 4e-5, core 2e-3 / 5e-4  (the FD Jacobian of the first version gave p99 2e-2 and max 8 here:
+        #   its rounding noise, amplified by 1/cbrt(eps), flipped the step sequence of LTE-stiff cells).  The residual is the step-size
+        #   controller reacting to 1-ulp differences of transcendentals (error ~ the per-step tolerance etol, not round-off of the state).
+        # f32 vs f64 differ by the same mechanism (different step sequences, each within etol = 0.05 of the converged solution):
+        #   igm 6e-7, halo p99 1e-2 (max 6e-2), core p99 5e-3.
+        tol = (igm = (1e-6, 1e-5, 1e-5), halo = (2e-4, 5e-3, 5e-2), core = (2e-3, 1e-2, 3e-2))[kind]
         @test sort(dec)[253] < tol[1] && maximum(dec) < tol[2]
         @test sort(def)[253] < tol[3]
     end
@@ -59,7 +61,9 @@ end
         ge, _, _, gd = Array.(g)
         dec = abs.(ge .- c[1]) ./ c[1]; ddc = abs.(gd .- c[4]) ./ max.(c[4], 1f-30)
         @info "D class" cpu_vs_cuda_e_max = maximum(dec) p99 = sort(dec)[253] hd_p99 = sort(ddc)[253]
-        @test sort(dec)[253] < (lo >= 6 ? 0.1 : 2e-2) && sort(ddc)[253] < (lo >= 6 ? 0.2 : 5e-2)   # dense class: f32 LTE-stiff, round-off amplified
+        # measured (e p99 / e max; HD p99): halo class 4e-5 / 6e-4; dense class (LTE-stiff, 6 decades of density at ONE dt)
+        # 4e-4 / 5e-4, HD p99 4e-3 (H2 p99 1.5e-3, max 1.1e-2) -- was e p99 4e-2, max 0.76 with the finite-difference Jacobian
+        @test sort(dec)[253] < (lo >= 6 ? 2e-3 : 2e-4) && maximum(dec) < (lo >= 6 ? 5e-3 : 3e-3) && sort(ddc)[253] < (lo >= 6 ? 1e-2 : 5e-3)
     end
 end
 
