@@ -171,6 +171,7 @@ include("recombination.jl")
 include("rate_tables.jl")     # optional log–log rate lookup (uses recombination + rates_*)
 include("subcycle.jl")
 include("unified.jl")             # ONE gate-free implicit solver (Rosenbrock-W ROS2, AD Jacobian)
+include("subcycle_full.jl")        # DEFAULT fast solver: all physics on, linearly-implicit stiff triple, no closures/gates
 include("rosenbrock.jl")          # adaptive ROS2 integrator (branch ros2-integrator), used as speed/accuracy baseline
 include("fast.jl")                # reduced fast analytic H+H2 mode (evolve_cell_fast)
 include("solve.jl")
