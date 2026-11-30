@@ -44,3 +44,9 @@ Float32: use rtol <= 1e-3 (at 1e-2 the capped round-off weight no longer protect
 R02, Float32 vs Float64, LTE limits, IGM z = 200 -> 20 vs CAMB/RECFAST (`fixtures/recfast_v2_lowz.csv`,
 `gen_recfast_lowz.py`).  `test/test_unified_cuda.jl` CPU == CUDA (run under the GPU lock).
 `benchmarks/unified_vs_subcycle.jl` (CPU), `benchmarks/unified_gpu.jl` (GPU), `prototypes/unified_collapse.jl`.
+
+## Speed pass 2
+Invariant-eliminated 5x5 Rosenbrock solve (H, D nuclei conserved by construction; f32 D drift 27 % -> 3e-7), W-method Jacobian reuse
+(`jmax` = 8, `lag = true` keyword toggles the lagged n_e closure), one non-throwing LU per step.  IGM/halo/core on A6000 f32, 32k cells:
+81.6 / 387 / 130 ms (was 242 / 949 / 332; old default 0.54 / 6.1 / 56).  Target (<= 2 / 20 ms) not met; `:unified` remains opt-in.
+`src/rosenbrock.jl` (branch ros2-integrator) is included as the speed/accuracy baseline.
