@@ -6,7 +6,9 @@
 #     Compton, gamma_eff in the T inversion (`_temp_unified`), chemical heating/cooling of the H2 formation/dissociation
 #     channels (H-, H2+, 3-body, HeH+) and 13.6 eV ionisation heating, all charged from the reaction rates.
 #   * integrator = ROS2 (Verwer; L-stable Rosenbrock-W, second order for ANY Jacobian) on the stiff, energy-coupled state (HII, H2, e, HD),
-#     with a forward-mode AD Jacobian (4 partials, one pass) formed lazily (only after a failed step, then reused for _FULL_JMAX sub-steps).
+#     with an exact Jacobian formed lazily (only after a failed step, then reused for _FULL_JMAX sub-steps): the chain rule J = dF/d(x,y,HD)|_T
+#     + dF/dT (dT/du)^T evaluated in two cheap dual-number passes (3 abundance partials with T plain; 1 T partial with plain abundances) and the
+#     implicit derivative of the T inversion (`_full_jac_2p`; the 4-partial one-pass AD `_full_jac_ad4` is kept as the test oracle).
 #     The H2 <-> 3H pair, the ionisation pair, the Compton coupling and the D <-> HD exchange relax to their equilibria AUTOMATICALLY: no
 #     equilibrium closure, no Saha closure, no implicit/explicit Compton switch.
 #   * step control = the embedded first-order solution (y + k1): error estimate (k1 + k2)/2 in units of the scales of (HII, H2 above 1e-4 H,
@@ -52,6 +54,14 @@ end
     k22e = _k3b_eff(T, yHI, nH2, p.hd, R(p.fh) * p.d)
     k13d = k13_dense(T, R(p.fh) * p.d, K0.k13, k22e)
     return merge(K0, (; k22 = k22e, k13 = k13d, k1r = k1r_db(T, K0.k1)))
+end
+
+# radiative + opacity + CIE energy rate (erg cm^-3 s^-1) of the cell: a function of (n_HI, n_HII, n_e, n_H2, n_HD, n_tot, T) only
+@inline function _full_cool(h, x, ne, nH2, nHD, ntot, T, c)
+    R = typeof(T); z = zero(R)
+    edot = cooling_edot(h, x, c.nHeI, ne, z, z, T, c.zt; nH = c.nHp, metals = nothing, cool_tables = nothing,
+                        nHeII = c.nHeII, nHeIII = c.nHeIII)
+    return edot + highdens_edot_direct(c.hd, c.rho, T, h, x, c.nHeI, ne, nH2, nHD, ntot, c.zt)
 end
 
 # ── right-hand side of the stiff triple and its analytic species Jacobian (rates, T and the algebraic closure frozen) ──
@@ -109,13 +119,11 @@ end
     dQdy = -dQdh - eV*R(2.65)*k11*x/R(2)
     nHD = DD ? HD / R(3) : z
     ntot = c.nHe + h + x + ne + y/R(2) + HM + nH2II
-    edot = cooling_edot(h, x, nHeI, ne, z, z, T, c.zt; nH = c.nHp, metals = nothing, cool_tables = nothing,
-                        nHeII = c.nHeII, nHeIII = c.nHeIII)
-    edot += highdens_edot_direct(c.hd, c.rho, T, h, x, nHeI, ne, y/R(2), nHD, ntot, c.zt)
+    edot = _full_cool(h, x, ne, y/R(2), nHD, ntot, T, c)
     EI = R(E_H_ION)
     edot += -Q + EI*k1r*ne*ne*x
     # no cooling at the temperature floor (nothing left to radiate; keeps cold-vacuum cells from taking thousands of sub-steps)
-    edot = ifelse((T <= R(1.01) * R(MIN_TEMPERATURE)) & (edot < z), z, edot)
+    edot = ifelse((T <= R(1.01) * R(MIN_TEMPERATURE)) & (edot < z), zero(edot), edot)
     dGdx = -dQdx + EI*(k1r*(ne*ne + R(2)*ne*x) - k1*(h - ne))
     dGdy = -dQdy + EI*k1*ne
     return (; Fx, Fy, Fhd, G = edot, dFxdx, dFxdy, dFydx, dFydy, dFhddHD, dFydHD, dGdx, dGdy)
@@ -171,9 +179,64 @@ end
     DD && return SMatrix{4,4,R}((pa(1,1), pa(2,1), pa(3,1), pa(4,1), pa(1,2), pa(2,2), pa(3,2), pa(4,2), pa(1,3), pa(2,3), pa(3,3), pa(4,3), pa(1,4), pa(2,4), pa(3,4), pa(4,4)))
     return SMatrix{4,4,R}((pa(1,1), pa(2,1), pa(3,1), z, pa(1,2), pa(2,2), pa(3,2), z, pa(1,3), pa(2,3), pa(3,3), z, z, z, z, -o))
 end
-# out of line: its register footprint (4-partial duals) then does not enlarge the main loop
+# ── two-pass Jacobian (default): J = dF/d(x, y, HD)|_T  +  (dF/dT) (dT/du)^T ───────────────────────────────────────────────────────────
+# F depends on the state u = (x, y, e, HD) through the abundances (x, y, HD) and through T(u) only (e enters ONLY through T).  Hence
+#   pass A: 3 partials w.r.t. (x, y, HD) with T a PLAIN number  -> every T-fit (rates, cooling coefficients) is a plain scalar;
+#   pass B: 1 partial w.r.t. T with plain abundances            -> the derivative of every fit costs one extra dual component;
+#   dT/du:  the (cheap) 4-partial temperature inversion.
+# This is the exact total derivative (chain rule, no step size, no approximation) and equals the full 4-partial AD `_full_jac_ad4` to
+# round-off, at about a third of its cost (the 4 partials through ~40 transcendental fits spilled the registers: 14.6 F -> ~5 F).
+@inline function _full_FT(x, y, hd, T, c, Hz, cr, p, rho, Dv::Val{DD}) where {DD}
+    R = typeof(rho)
+    h = max(c.Hrem - x - y, R(_FULL_TINY))
+    K = _rates_full(T, h, y / R(2), Hz, cr, p, Dv)
+    r = _full_fxyg(x, y, hd, T, K, c, Dv)
+    return SVector(r.Fx, r.Fy, r.G / rho + R(E_H2_BIND) * r.Fy / (R(2) * rho), r.Fhd)
+end
+# pass A: abundances dual (3 partials), T plain.  Out of line: each pass keeps its own register footprint.
+@noinline function _jac_passA(x, y, yHD, T, c, Hz, cr, p, rho, Dv::Val{DD}) where {DD}
+    R = typeof(x); z = zero(R); o = one(R)
+    D3(v, j) = ForwardDiff.Dual{:ck_jacA}(v, ForwardDiff.Partials{3,R}((j == 1 ? o : z, j == 2 ? o : z, j == 3 ? o : z)))
+    F = _full_FT(D3(x, 1), D3(y, 2), D3(yHD, 3), T, c, Hz, cr, p, rho, Dv)
+    pa(i, j) = ForwardDiff.partials(F[i], j)
+    return SMatrix{4,3,R}((pa(1,1), pa(2,1), pa(3,1), pa(4,1), pa(1,2), pa(2,2), pa(3,2), pa(4,2), pa(1,3), pa(2,3), pa(3,3), pa(4,3)))
+end
+# pass B: T dual (1 partial), abundances plain
+@noinline function _jac_passB(x, y, yHD, T, c, Hz, cr, p, rho, Dv::Val{DD}) where {DD}
+    F = _full_FT(x, y, yHD, ForwardDiff.Dual{:ck_jacB}(T, one(typeof(x))), c, Hz, cr, p, rho, Dv)
+    return SVector(ForwardDiff.partials(F[1], 1), ForwardDiff.partials(F[2], 1), ForwardDiff.partials(F[3], 1), ForwardDiff.partials(F[4], 1))
+end
+@inline function _full_jac_2p(x, y, yHD, e, c, Hz, cr, p, rho, hexp, Hz_ad, Dv::Val{DD}) where {DD}
+    R = typeof(x); z = zero(R); o = one(R)
+    # T and dT/du by implicit differentiation of  rho e / kB = T (1.5 n + cv(T) n_H2),  n = n_He + h + 2 x + n_e0  (= 0 where the 1 K floor is active)
+    h = max(c.Hrem - x - y, R(_FULL_TINY))
+    nn = c.nHe + h + x + (x + c.ne0); n2 = y / R(2)
+    T = _temp_default(rho, e, nn, n2)
+    cv = _cv_h2(T)
+    dcv = ForwardDiff.partials(_cv_h2(ForwardDiff.Dual{:ck_cv}(T, o)), 1)
+    kB = R(KBOLTZ)
+    den = R(1.5) * nn + (cv + T * dcv) * n2
+    dh = ifelse(h > R(_FULL_TINY), o, z)
+    # d nn = (2 - dh) dx ... : nn = nHe + h + 2x + ne0 with h = Hrem - x - y  =>  dnn/dx = 2 - dh, dnn/dy = -dh;  dn2/dy = 1/2
+    dnx = R(2) - dh; dny = -dh
+    tT = ifelse(T > R(MIN_TEMPERATURE), o, z)
+    dTx = -tT * T * R(1.5) * dnx / den
+    dTy = -tT * T * (R(1.5) * dny + cv * R(0.5)) / den
+    dTe = tT * (rho / kB) / den
+    dT = SVector(dTx, dTy, dTe, z)
+    FA = _jac_passA(x, y, yHD, T, c, Hz, cr, p, rho, Dv)     # 4x3 matrix dF/d(x, y, HD) at fixed T
+    FB = _jac_passB(x, y, yHD, T, c, Hz, cr, p, rho, Dv)     # dF/dT
+    g(i) = FB[i]
+    a(i, j) = FA[i, j]
+    col(j) = SVector(a(1, j) + g(1) * dT[j], a(2, j) + g(2) * dT[j], a(3, j) + g(3) * dT[j], DD ? a(4, j) + g(4) * dT[j] : z)
+    cx = col(1); cy = col(2)
+    ce = SVector(g(1) * dT[3], g(2) * dT[3], g(3) * dT[3] - (hexp ? R(2) * Hz_ad : z), DD ? g(4) * dT[3] : z)
+    chd = SVector(a(1, 3) + g(1) * dT[4], a(2, 3) + g(2) * dT[4], a(3, 3) + g(3) * dT[4], DD ? a(4, 3) + g(4) * dT[4] : -o)
+    return hcat(cx, cy, ce, chd)
+end
+# out of line: its register footprint (dual numbers) then does not enlarge the main loop
 @noinline _full_jac(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv::Val{DD}) where {DD} =
-    _full_jac_ad4(x, y, yHD, e, sx, sy, sd, c, Hz, cr, p, rho, hexp, Hz_ad, Dv)
+    _full_jac_2p(x, y, yHD, e, c, Hz, cr, p, rho, hexp, Hz_ad, Dv)
 
 @inline _full_admissible(x, y, e, hd, Hrem, Dt, ::Type{R}) where {R} =
     isfinite(x) & isfinite(y) & isfinite(e) & isfinite(hd) & (x >= zero(R)) & (y >= zero(R)) & (e > zero(R)) &
