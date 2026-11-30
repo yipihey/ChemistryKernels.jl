@@ -20,14 +20,14 @@
 # T >= 1 K, the CIE T<=7000 K fit-validity cap, the log(0) guard in k13_dense, Taylor series for
 # (1-e^-x)/x at x<1e-4, the step-size controller limits, the itcap watchdog, input domain guard.
 
-using StaticArrays: SVector, SMatrix
+using StaticArrays: SVector, SMatrix, MVector, lu
 using ForwardDiff
 
 export evolve_cell_unified
 
 const _HD_DEFAULT = HighDensity()
 const _UF_TINY    = 1.0e-20     # input domain guard only (rho, e, HI >= tiny)
-const _JMAX      = 3           # max accepted steps a Rosenbrock-W Jacobian is reused
+const _JMAX      = 8           # max accepted steps a Rosenbrock-W Jacobian is reused
 const _NE_TOL     = 1.0e-4      # relative convergence of the n_e Newton (polished by one implicit-function step)
 
 @inline _val(x::Real) = x
@@ -114,13 +114,24 @@ end
     return (; ne = nee, HM, H2II, nHeII, nHeIII)
 end
 
-# T / rates / closure of a state (two fixed passes resolve the T <-> n_e circularity)
+# T / rates / closure of a state.
+# Exact mode (p has no `ne_aux`): two fixed passes resolve the T <-> n_e circularity (a function of Y only).
+# Lagged mode (p.ne_aux = n_e of the previous evaluation, one Gauss-Seidel lag as in the ROS2 branch): T is built from
+# ne_aux (H-, H2+ are trace and omitted from the particle count), ONE rate build, ONE warm-started n_e solve.  F(y; ne_aux) is
+# a smooth function with exactly the same fixed points (ne_aux = ne there); the lag is O(h) and the step controller sees it.
 @inline function _closure_u(Y::SVector{N,R}, p) where {N,R}
     yHI = Y[1]; yHII = Y[2]; yH2I = Y[3]; e = Y[N-1]; ζ = Y[N]
     zt = expm1(ζ); Tc = comp2_cmb(zt); c1 = comp1_cmb(zt)
     Hz = hubble_z_of(zt; hubble = p.hubble, Om = p.Om, OL = p.OL)
     cr = cmb_rates(Tc)
     nHe = R(p.nHe)
+    if haskey(p, :ne_aux)
+        nea = R(p.ne_aux)
+        T  = _temp_unified(p.rho, e, nHe + yHI + yHII + nea, yH2I / R(2))
+        K  = _rates_u(T, yHI, yH2I / R(2), Hz, cr, p)
+        cl = _ne_closure(K, yHI, yHII, yH2I, nHe, nea)
+        return (; T, K, cl, zt, Tc, c1, Hz, nHe)
+    end
     TA = _temp_unified(p.rho, e, nHe + yHI + R(2) * yHII, yH2I / R(2))
     KA = _rates_u(TA, yHI, yH2I / R(2), Hz, cr, p)
     A  = _ne_closure(KA, yHI, yHII, yH2I, nHe)
@@ -131,7 +142,8 @@ end
 end
 
 # ── the right-hand side dy/dt [per second] ───────────────────────────────────
-@inline function _rhs_u(Y::SVector{N,R}, p) where {N,R}
+@inline _rhs_u(Y, p) = _rhs_u_ne(Y, p)[1]
+@inline function _rhs_u_ne(Y::SVector{N,R}, p) where {N,R}
     deut = N == 7
     yHI = Y[1]; yHII = Y[2]; yH2I = Y[3]; e = Y[N-1]
     yDI = deut ? Y[4] : zero(R); yHD = deut ? Y[5] : zero(R)
@@ -188,9 +200,9 @@ end
         dDI = K.k2*DII*ne + K.k51*DII*yHI + R(2)*K.k55*yHD*yHI/R(3) -
               (k1*ne + K.k50*yHII + K.k54*yH2I/R(2) + K.k56*HM)*yDI
         dHD = R(3)*(R52 + R54 + R56) - (K.k53*yHII + K.k55*yHI)*yHD
-        return SVector{7,R}(dHI, dHII, dH2, dDI, dHD, de, dζ)
+        return SVector{7,R}(dHI, dHII, dH2, dDI, dHD, de, dζ), ne
     end
-    return SVector{5,R}(dHI, dHII, dH2, de, dζ)
+    return SVector{5,R}(dHI, dHII, dH2, de, dζ), ne
 end
 
 # per-variable scale |y_i| (floored at atol); the last (zeta) component is O(1).  A function, not a closure over the
@@ -221,7 +233,7 @@ its opacity must be `:ra04` or `:jeans`.
                                      hubble = 71.0, Om = 0.27, OL = 0.73, fh = FH_DEFAULT,
                                      deuterium::Bool = false, hubble_expansion::Bool = false,
                                      adot_over_a = NaN, highdens::HighDensity = _HD_DEFAULT,
-                                     itcap::Int = 2000, rtol::Real = 1.0e-3,
+                                     itcap::Int = 2000, rtol::Real = 1.0e-3, jmax::Int = _JMAX, lag::Bool = true,
                                      diagnostics::Val{D} = Val(false),
                                      trace::Val{TR} = Val(false)) where {D,TR}
     R = typeof(e); mh = R(MH); tiny = R(_UF_TINY)
@@ -251,7 +263,7 @@ its opacity must be `:ra04` or `:jeans`.
         Y0 = SVector{5,R}(yHI, yHII, yH2I, e, ζ0)
         at = SVector{5,R}(1e-12*d, 1e-12*d, 1e-12*d, 1e-10*e, 1)
     end
-    return _unified_core(Y0, at, p, R(dt), R(rtol), itcap, HDI_m, mh, Val(D), Val(TR))
+    return _unified_core(Y0, at, p, R(dt), R(rtol), itcap, HDI_m, mh, Val(D), Val(TR); jmax, lag)
 end
 
 # ── linear-invariant elimination ────────────────────────────────────────────────────────────────────
@@ -307,16 +319,28 @@ const N_BIG = 1000
     return P, Q
 end
 
+# solve with a precomputed pivoted LU; unlike `F \ b` a zero pivot yields Inf/NaN instead of throwing (-> step rejection)
+@inline function _lusolve(F, b::SVector{M,R}) where {M,R}
+    L = F.L; U = F.U; pb = b[F.p]
+    y = MVector{M,R}(pb)
+    for i in 2:M, j in 1:i-1; y[i] -= L[i, j] * y[j]; end            # unit lower
+    for i in M:-1:1
+        for j in i+1:M; y[i] -= U[i, j] * y[j]; end
+        y[i] /= U[i, i]                                                 # 0 pivot -> Inf/NaN, no exception
+    end
+    return SVector{M,R}(y)
+end
+
 # F and its Jacobian wrt the free increments z (Y + P z), one forward-mode pass with M partials
 struct _UTag end
 @inline function _rhs_jac(Y::SVector{N,R}, P::SMatrix{N,M,R}, p) where {N,M,R}
     TG = typeof(ForwardDiff.Tag(_rhs_u, R))
     z = SVector{M}(ntuple(j -> ForwardDiff.Dual{TG}(zero(R), ForwardDiff.Partials{M,R}(ntuple(k -> k == j ? one(R) : zero(R), Val(M)))), Val(M)))
     Yd = SVector{N}(ntuple(i -> Y[i] + sum(ntuple(j -> P[i, j] * z[j], Val(M))), Val(N)))
-    Fd = _rhs_u(Yd, p)
+    Fd, ned = _rhs_u_ne(Yd, p)
     F = SVector{N,R}(ntuple(i -> ForwardDiff.value(Fd[i]), Val(N)))
     J = SMatrix{N,M,R}(ntuple(idx -> (i = (idx - 1) % N + 1; j = (idx - 1) ÷ N + 1; ForwardDiff.partials(Fd[i], j)), Val(N * M)))
-    return F, J
+    return F, J, ForwardDiff.value(ned)
 end
 
 # type-stable integration loop (function barrier: N is a type parameter).
@@ -324,7 +348,7 @@ end
 # previous step was rejected or it is `jmax` accepted steps old; W = I - gamma h J is re-formed every step with the
 # current h.  The error estimate (not the Jacobian age) decides acceptance, so a stale J can only cost steps, never accuracy.
 @inline function _unified_core(Y::SVector{N,R}, atolv, p, dt, rtol, itcap, HDI_m, mh, ::Val{D}, ::Val{TR};
-                               jmax::Int = _JMAX) where {N,R,D,TR}
+                               jmax::Int = _JMAX, lag::Bool = true) where {N,R,D,TR}
     deuterium = N == 7
     M = deuterium ? 5 : 4
     γ = one(R) + one(R) / sqrt(R(2)); rt = rtol
@@ -333,34 +357,34 @@ end
     P, Q = _pmat(mH0, mD0, Val(N), R)
     Jf = zero(SMatrix{N,M,R}); jage = jmax        # force an evaluation at the first step
     lastrej = false
+    ne_aux = _closure_u(Y, p).cl.ne                # exact (two-pass) closure once; afterwards the lagged closure
+    F0 = zero(Y); F0ok = false
     while ttot < dt && iter < itcap
         iter += 1
         h = min(h, dt - ttot)
-        F0, Jn = if (jage >= jmax) | lastrej
-            if jage > 0 | (iter == 1)               # a rejected step with a fresh J keeps it
-                mH, mD = _elim_indices(Y)
-                P, Q = _pmat(mH, mD, Val(N), R)
-                njac += 1; jage = 0
-                _rhs_jac(Y, P, p)
-            else
-                _rhs_u(Y, p), Jf
-            end
-        else
-            _rhs_u(Y, p), Jf
+        pa = lag ? merge(p, (; ne_aux)) : p
+        if (jage >= jmax) | (lastrej & (jage > 0)) | (iter == 1)
+            mH, mD = _elim_indices(Y)
+            P, Q = _pmat(mH, mD, Val(N), R)
+            F0, Jf, ne_aux = _rhs_jac(Y, P, pa); njac += 1; jage = 0
+        elseif !F0ok
+            F0, ne_aux = _rhs_u_ne(Y, pa)
         end
-        Jf = Jn
+        F0ok = true
+        pa = lag ? merge(p, (; ne_aux)) : p
         s  = _scales(Y, atolv)
         sz = Q * s                                  # scales of the free species (Q is a 0/1 selector)
         Jr = Q * Jf                                 # M x M
         Jrs = SMatrix{M,M,R}(ntuple(idx -> (i = (idx - 1) % M + 1; j = (idx - 1) ÷ M + 1; Jr[i, j] * sz[j] / sz[i]), Val(M * M)))
         W  = _ident(Val(M), R) - (γ * h) * Jrs
-        k1h = W \ (h .* (Q * F0) ./ sz); k1 = P * (sz .* k1h)
+        Wlu = lu(W; check = false)        # one pivoted LU per step for both stages; a singular W gives Inf/NaN -> step rejected
+        k1h = _lusolve(Wlu, h .* (Q * F0) ./ sz); k1 = P * (sz .* k1h)
         y1 = Y + k1
         ok = _allpos(y1)
         ynew = Y; err = zero(Y)
         if ok
-            F1 = _rhs_u(y1, p)
-            k2h = W \ (h .* (Q * F1) ./ sz - R(2) .* k1h); k2 = P * (sz .* k2h)
+            F1 = _rhs_u(y1, pa)
+            k2h = _lusolve(Wlu, h .* (Q * F1) ./ sz - R(2) .* k1h); k2 = P * (sz .* k2h)
             ynew = Y + R(1.5) .* k1 + R(0.5) .* k2
             err  = R(0.5) .* (k1 + k2)
             ok = _allpos(ynew)
@@ -381,9 +405,9 @@ end
             en = sqrt(acc / R(N - 1))
             TR && println("   worst comp ", iw, " frac ", worst / acc)
         end
-        TR && println("step ", iter, " h/dt=", h / R(dt), " en=", en, " ok=", ok, " jage=", jage, " y=", Y)
+        TR && println("step ", iter, " h/dt=", h / R(dt), " en=", en, " ok=", ok, " jage=", jage, " y=", Y, " F0=", F0, " k1=", k1, " ne_aux=", ne_aux)
         if isfinite(en) && en <= one(R)
-            Y = ynew; ttot += h; jage += 1; lastrej = false
+            Y = ynew; ttot += h; jage += 1; lastrej = false; F0ok = false
             fac = en > zero(R) ? R(0.9) * en^R(-0.5) : R(5)
         else
             nrej += 1; lastrej = true

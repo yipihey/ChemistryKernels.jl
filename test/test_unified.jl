@@ -31,6 +31,37 @@ end
     end
 end
 
+@testset "unified: lagged-closure RHS: J.v FD gate (F(y; ne_aux) smooth, AD exact) and same fixed point" begin
+    for (nH, T, xe, xH2) in ((1e-2, 1e4, 0.5, 1e-6), (1e6, 600.0, 1e-6, 1e-3), (1e10, 1000.0, 1e-8, 0.1))
+        rho, e, HII, H2 = _ustate(nH, T, xe, xH2); d = rho / CKu.MH; fh = 0.76
+        yHI = fh * d - HII / CKu.MH - H2 / CKu.MH
+        p0 = (; rho, d, fh, nHe = (1 - fh) * d / 4, deut = true, hd = CKu.HighDensity(), hubble = 71.0, Om = 0.27, OL = 0.73,
+              hexp = false, evolve_z = false, Hz_ad = 0.0)
+        Y = SVector{7,Float64}(yHI, HII / CKu.MH, H2 / CKu.MH, 6.8e-5 * yHI, 1e-9 * d, e, log1p(19.0))
+        ne = CKu._closure_u(Y, p0).cl.ne
+        p = merge(p0, (; ne_aux = ne))
+        # same fixed point: with ne_aux = ne(Y) the lagged RHS equals the exact one
+        Fe = CKu._rhs_u(Y, p0); Fl = CKu._rhs_u(Y, p)
+        @test maximum(abs.(Fl .- Fe) ./ (abs.(Fe) .+ 1e-8 * maximum(abs.(Fe)) .+ 1e-300)) < 1e-3
+        J = CKu._jac_u(Y, p)
+        v = SVector{7,Float64}(ntuple(i -> Y[i] * (0.3 + 0.7 * sin(1.3i)), 7)); ε = 1e-5
+        fd = (CKu._rhs_u(Y + ε * v, p) - CKu._rhs_u(Y - ε * v, p)) / (2ε)
+        @test maximum(abs.(J * v .- fd) ./ (abs.(fd) .+ 1e-9 * maximum(abs.(fd)) .+ 1e-300)) < 2e-4
+    end
+end
+
+@testset "unified: D and H nuclei conserved by construction, Float32 incl. the LTE-stiff core (invariant-eliminated solve)" begin
+    for R in (Float64, Float32), (nH, T, xe, xH2, fr) in ((1.0, 300.0, 2e-4, 1e-3, .05), (1e13, 2000.0, 1e-9, 0.45, .05), (1e13, 2000.0, 1e-9, 0.45, .01), (1e10, 1000.0, 1e-8, 0.1, .05))
+        rho, e, HII, H2 = _ustate(nH, T, xe, xH2; R = R); mh = R(CKu.MH); HD = R(1e-9) * rho
+        tff = sqrt(3pi / (32 * 6.674e-8 * Float64(rho)))
+        r = CKu.evolve_cell_unified(rho, e, HII, H2, HD, R(fr * tff), R(19); deuterium = true, diagnostics = Val(true))
+        yHI0 = (R(0.76) * rho - HII - H2 - HD / 3) / mh
+        D0 = Float64(CKu.DTOH_SEED) * Float64(yHI0) / 2 + Float64(HD / mh) / 3
+        D1 = Float64(r.DI) / 2 + Float64(r.HDI_m / mh) / 3
+        @test abs(D1 / D0 - 1) < (R === Float64 ? 1e-12 : 5e-6)
+    end
+end
+
 @testset "unified: conservation of H and D nuclei, charge, to round-off" begin
     for R in (Float64, Float32), (nH, T, xe, xH2) in ((1.0, 300.0, 2e-4, 1e-3), (1e8, 900.0, 1e-7, 0.01), (1e13, 2000.0, 1e-9, 0.45), (1e3, 2e4, 0.9, 1e-8))
         rho, e, HII, H2 = _ustate(nH, T, xe, xH2; R = R)
