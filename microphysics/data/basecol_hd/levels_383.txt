@@ -1,0 +1,21 @@
+
+(Collisions ID : 478, 479 ), V1 M2023-04
+
+Rotational energy levels of HD (used by Wan et al, 2018)
+Energy unit :
+cm^-1
+Number of columns :
+4
+Number of Lines :
+9
+
+   Level         Energy              J              v
+       1       0.000000              0              0
+       2      89.230000              1              0
+       3     267.120000              2              0
+       4     532.320000              3              0
+       5     883.300000              4              0
+       6    1317.450000              5              0
+       7    1832.550000              6              0
+       8    2424.140000              7              0
+       9    3088.740000              8              0
