@@ -317,7 +317,9 @@ function _read_cloudy_A(fn)
         iv = tryparse.(Int, p[1:6]); any(isnothing, iv) && continue
         eu, vu, ju, el, vl, jl = iv
         (eu == 0 && el == 0) || continue
-        d[(vu, ju, vl, jl)] = parse(Float64, p[7])
+        # duplicate keys are ADDITIVE: the final block of transprob_X.dat lists the v=1->0 magnetic-dipole (M1, Pachucki & Komasa 2011)
+        # rates at fixed J on top of the electric-quadrupole (Wolniewicz et al. 1998) Q-branch entries.
+        d[(vu, ju, vl, jl)] = get(d, (vu, ju, vl, jl), 0.0) + parse(Float64, p[7])
     end
     return d
 end

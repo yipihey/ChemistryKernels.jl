@@ -1,0 +1,38 @@
+== 1. two-level (J=0,1) / nine-level (J<=8) net HD cooling per molecule, with CMB (Tc=62.1 K)
+   nH      T/Tc=0.5   0.9    1.1    1.5    3.0
+  1e2       0.926   0.883   0.856   0.805   0.670
+  1e4       0.927   0.797   0.701   0.519   0.204
+  1e5       0.934   0.657   0.508   0.308   0.087
+  1e6       0.938   0.612   0.457   0.263   0.065
+  1e7       0.939   0.607   0.450   0.257   0.062
+  1e9       0.939   0.606   0.450   0.257   0.061
+  1e11      0.939   0.606   0.450   0.257   0.061
+== 2. HD net cooling per molecule vs x_H2 (nH=1e5, T=100 K): H2 (3:1) as extra partner
+  xH2=0        Lambda = 9.7075e-22  (heating if <0)
+  xH2=0.0002   Lambda = 9.7074e-22  (heating if <0)
+  xH2=0.002    Lambda = 9.7061e-22  (heating if <0)
+  xH2=0.02     Lambda = 9.6926e-22  (heating if <0)
+  xH2=0.1      Lambda = 9.6310e-22  (heating if <0)
+== 3. Hypothetical HD+H+ and HD+e- rates (NO DATA EXIST): k(HD+X) = f k(HD+H), x_X = 1e-5 / 1e-4;  nH=1e5, T=50,100 K
+  T=   50  x=1e-05  f=     1   Lambda(with)/Lambda(without) = 1.0000
+  T=   50  x=1e-05  f=   100   Lambda(with)/Lambda(without) = 1.0001
+  T=   50  x=1e-04  f=   100   Lambda(with)/Lambda(without) = 1.0010
+  T=   50  x=1e-04  f=  1000   Lambda(with)/Lambda(without) = 1.0090
+  T=  100  x=1e-05  f=     1   Lambda(with)/Lambda(without) = 1.0000
+  T=  100  x=1e-05  f=   100   Lambda(with)/Lambda(without) = 1.0002
+  T=  100  x=1e-04  f=   100   Lambda(with)/Lambda(without) = 1.0017
+  T=  100  x=1e-04  f=  1000   Lambda(with)/Lambda(without) = 1.0157
+== 4. A-value uncertainty: A -> 0.94 A (Abgrall et al. 1982 / Flower et al. 2000 give A10 = 5.1e-8 vs CDMS 5.44e-8)
+  nH=1e+02 T/Tc=0.6  Lambda(0.94A)/Lambda = 0.9992
+  nH=1e+02 T/Tc=1.5  Lambda(0.94A)/Lambda = 0.9986
+  nH=1e+05 T/Tc=0.6  Lambda(0.94A)/Lambda = 0.9445
+  nH=1e+05 T/Tc=1.5  Lambda(0.94A)/Lambda = 0.9498
+  nH=1e+08 T/Tc=0.6  Lambda(0.94A)/Lambda = 0.9400
+  nH=1e+08 T/Tc=1.5  Lambda(0.94A)/Lambda = 0.9400
+  nH=1e+11 T/Tc=0.6  Lambda(0.94A)/Lambda = 0.9400
+  nH=1e+11 T/Tc=1.5  Lambda(0.94A)/Lambda = 0.9400
+== 5. J truncation: J<=8 vs J<=5 (T = 300 K, nH = 1e8, Tc=62 K)
+  Lambda(J<=5)/Lambda(J<=8) = 0.97686
+== 6. timing (single thread, Float64): 20000 HD solves
+  12.8 us per HD solve (9 levels, includes 36x4 table interpolations)
+  142.1 us per para-H2 solve (31 levels)
