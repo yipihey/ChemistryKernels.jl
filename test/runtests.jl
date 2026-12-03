@@ -45,6 +45,7 @@ ORACLE || @info "C-grackle oracle (libchem_oracle.dylib) absent — skipping gra
     include("test_onezone.jl")
     include("test_detailed_balance.jl")
     include("test_onezone_hd.jl")
+    include("test_garbage_cells.jl")
     include("test_recombination_mixing.jl")
     include("test_recombination_field.jl")
     include("test_cooling_metal.jl")
