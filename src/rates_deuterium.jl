@@ -83,25 +83,21 @@ end
 end
 @scalarkernel k54
 
-# ── k55  HDI + HI --> H2I + DI  (Galli & Palla 2002 / Shavitt 1959) ─────────
-# The published exp(-4430/T + 173900/T²) fit turns upward below 78.5 K.
-# Grackle replaced the whole T≤200 K domain by 1.08e-22, which avoids the
-# upturn but creates a four-decade jump at 200 K and a nonzero cold-gas floor.
-# Below 200 K continue ln(k) with its boundary slope: this is a C¹-matched
-# Arrhenius tail, stays monotone, and naturally underflows to exact zero.
+# ── k55  HDI + HI --> H2I + DI  (reverse of k54 by DETAILED BALANCE) ────────────────────────────────────────
+# k55 = k54 / K_eq,   K_eq(T) = [HD][H]/([H2][D]) = exp( g(T) + 412 K / T ),
+#   g(T) = ln( 4 (m_HD m_H / (m_H2 m_D))^{3/2} Z_HD / Z_H2 ): translational mass factor, nuclear-spin weights, and rotational
+#   (+ H2 vibrational) partition functions with thermal ortho-para; 412 K = Delta H0/R of D + H2 -> HD + H (Galli & Palla 2002,
+#   2002P&SS...50.1197G).  g is a degree-9 Chebyshev fit (max error 1.6 % in K) on 10-6000 K (scripts/fit_keq_neutral.jl);
+#   T is clamped to that interval inside g only.  The previous independent Shavitt (1959) expression
+#   5.25e-11 exp(-4430/T + 173900/T^2) disagreed with k54 by 4.4x (100 K), 6.4x (200 K), 3.2x (300 K), 1.7x (500 K).
 @inline function k55(T::Real)
     R = typeof(T)
     T > zero(R) || return zero(R)
-    if T <= R(2.0e2)
-        T0 = R(2.0e2)
-        a = R(4.43e3)
-        b = R(1.739e5)
-        ln_k0 = log(R(5.25e-11)) - a / T0 + b / T0^2
-        barrier = a - R(2) * b / T0
-        @fastmath return exp(ln_k0 - barrier * (inv(T) - inv(T0)))
-    else
-        return R(5.25e-11) * exp(-R(4.43e3)/T + R(1.739e5)/T^2)
-    end
+    Tg = min(max(T, R(10)), R(6000))
+    t = (R(2) * log(Tg) - R(2.302585092994046) - R(8.699514748210191)) / (R(8.699514748210191) - R(2.302585092994046))
+    g = R(0.5065419966) + t*(R(-0.007231588306) + t*(R(1.381812687) + t*(R(-2.88888606) + t*(R(-2.62035001) +
+        t*(R(7.617254678) + t*(R(0.6954960072) + t*(R(-9.203244179) + t*(R(0.2520314798) + t*R(3.743010845)))))))))
+    return k54(T) * exp(-g - R(412) / T)
 end
 @scalarkernel k55
 

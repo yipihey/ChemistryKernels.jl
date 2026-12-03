@@ -13,7 +13,7 @@ const CKj = ChemistryKernels
         K = CKj._rates_full(T0, h, y / 2, Hz, cr, p, Val(DD))
         nHeI, nHeII, nHeIII = CKj.helium_equilibrium(K.she1, K.she2, K.k3, K.k4, K.k5, K.k6, x, nHe)
         HM, H2II = CKj._molecular_intermediates(h, x, x, y, K)
-        cc = (; Hrem = max(fh * d - HM - H2II, R(1e-20)), ne0 = nHeII + 2nHeIII - HM + H2II / 2, nHeI, nHeII, nHeIII, nHp = fh * d, nHe, hd, rho, zt, Dt = R(3.4e-5) * h)
+        cc = (; Hrem = max(fh * d - HM - H2II, R(1e-20)), ne0 = nHeII + 2nHeIII - HM + H2II / 2, nHeI, nHeII, nHeIII, nHp = fh * d, nHe, hd, rho, zt, Dt = R(2.527e-5) * (fh * d))
         return (; rho, x, y, e, hdv = R(1e-9) * d, cc, Hz, cr, p)
     end
     rng = MersenneTwister(11)
@@ -59,7 +59,7 @@ end
         tff = sqrt(3pi / (32G * rho)); dt = 0.02 * tff
         e1, h1, h2, hd, t = CKj.evolve_cell_default(rho, e, HII, H2, HD, dt, 19.0; fh = fh, deuterium = true)
         ok &= (h1 + h2 + hd / 3 <= fh * rho * (1 + 1e-12)) & (h1 >= 0) & (h2 >= 0) & (hd >= 0)        # H nuclei: HI = remainder >= 0
-        Dt = 6.8e-5 * (fh * rho - h1 - h2 - hd / 3) / mh / 2 + hd / mh / 3                              # D nuclei of the call (seed + HD)
+        Dt = CKj.DTOH_NUMBER * fh * rho / mh                                                                # total D nuclei = (D/H) n_H
         hdmax = max(hdmax, hd / mh / 3 / Dt)                                                             # HD/3 <= D budget (<= 1)
         # compression by dt over a free-fall time (isochoric chemistry step + adiabatic work is the host's job: here only the rho growth)
         e = e1; HII = h1; H2 = h2; HD = hd; rho *= (1 + 0.02 * 1.5)^1

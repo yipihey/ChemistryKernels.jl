@@ -257,7 +257,8 @@ its opacity must be `:ra04` or `:jeans`.
     ζ0 = log1p(z0)
     # absolute tolerances (error weights) relative to the density scale
     if deuterium
-        Y0 = SVector{7,R}(yHI, yHII, yH2I, R(DTOH_SEED) * yHI, yHD, e, ζ0)
+        # free D = (D/H) x TOTAL H nuclei minus the D locked in HD (same bookkeeping as the default solver)
+        Y0 = SVector{7,R}(yHI, yHII, yH2I, R(2) * max(R(DTOH_NUMBER) * R(fh) * rho / mh - yHD / R(3), tiny), yHD, e, ζ0)
         at = SVector{7,R}(1e-12*d, 1e-12*d, 1e-12*d, 1e-15*d, 1e-15*d, 1e-10*e, 1)
     else
         Y0 = SVector{5,R}(yHI, yHII, yH2I, e, ζ0)

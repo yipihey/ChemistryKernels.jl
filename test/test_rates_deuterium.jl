@@ -21,11 +21,11 @@ ChemOracle.set_flags!(); Ts = ChemOracle.tgrid()
     keep = if rn == "k50"
       findall(>(0.0), refall)
     elseif rn == "k55"
-      findall(>(200.0), Tall)
+      Int[]                      # k55 now follows from k54 by detailed balance (test_detailed_balance.jl), not Grackle/Shavitt
     else
       eachindex(Tall)
     end
-    check_scalar_kernel(rn, getfield(UnitDeut, Symbol(rn, "_grid")),
+    isempty(keep) || check_scalar_kernel(rn, getfield(UnitDeut, Symbol(rn, "_grid")),
                         refall[keep], Tall[keep])
   end
 end

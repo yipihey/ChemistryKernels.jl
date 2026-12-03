@@ -23,7 +23,10 @@ const TEV_PER_K = 11605.0
 const FH_DEFAULT = 0.76
 
 # Deuterium-to-hydrogen seeding ratio used by the reduced wrapper (2 * 3.4e-5).
-const DTOH_SEED = 6.8e-5
+# Primordial D/H by number: Cooke et al. 2018, ApJ 855, 102 (2018ApJ...855..102C, refereed): (D/H)_P = (2.527 +- 0.030)e-5.
+# (previous value 3.4e-5, 35 % too high).  DTOH_SEED = 2 D/H is the mass-equivalent variable yDI = 2 n_D.
+const DTOH_NUMBER = 2.527e-5
+const DTOH_SEED = 2 * DTOH_NUMBER
 
 # Lyα mixing recombination constants (recombination_clumping.jl).
 const _LAM_ALPHA_CM = 1.215668e-5   # Lyα wavelength [cm]  (= _REC_LAM × 100)

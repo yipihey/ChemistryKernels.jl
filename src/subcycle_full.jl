@@ -83,10 +83,12 @@ end
     DNET = z                                     # net H+ source of the D charge-exchange cycle at quasi-steady D+: (k1 DI - k2 D+) ne / 2
     Fhd = z; dFhddHD = -one(R); dFydHD = z
     if DD
-        DI = R(2) * max(c.Dt - HD / R(3), z)     # D nuclei conserved: DI/2 + HD/3 = Dt
-        # D+ eliminated: D+ = (a DI + b HD)/cc
+        # c.Dt = total D nuclei per cm^3 = (D/H) n_H (Cooke et al. 2018), carried against the TOTAL H-nucleus density, so it is
+        # independent of the H state (HI / H2 / H+).  D + D+ + HD = Dt exactly:  n_D + n_D+ = Dt - HD/3.
+        DI2 = R(2) * max(c.Dt - HD / R(3), z)                                  # y(D) + y(D+) = 2 (n_D + n_D+)
         aa = k1*ne + K.k50*x; bb = R(2)*K.k53*x/R(3); cc = k2*ne + K.k51*h + K.k52*y/R(2)
-        DII = (aa*DI + bb*HD) / cc
+        DII = (aa*DI2 + bb*HD) / (cc + aa)                                       # D+ from charge-exchange / ionisation balance
+        DI = DI2 - DII                                                           # neutral D (no D+ double counting)
         DNET = ne * (k1 * DI - k2 * DII) / R(2)
         R52 = K.k52 * DII * y / R(4);  dR52 = K.k52 * DII / R(4)          # d/dy
         R53 = K.k53 * x * HD / R(3);   dR53 = K.k53 * HD / R(3)           # d/dx
@@ -94,9 +96,10 @@ end
         R55 = K.k55 * HD * h / R(3);   dR55 = K.k55 * HD / R(3)           # d/dh
         R56 = K.k56 * DI * HM / R(2)
         Fhd = R(3)*(R52 + R54 + R56) - (K.k53*x + K.k55*h)*HD
-        dDII = (-R(2)/R(3)*aa + bb) / cc
-        dFhddHD = R(3)*(K.k52*y/R(4)*dDII - R(2)/R(3)*(K.k54*y/R(4) + K.k56*HM/R(2))) - (K.k53*x + K.k55*h)
-        dFydHD = R(2)*(-K.k52*y/R(4)*dDII + K.k53*x/R(3) + R(2)/R(3)*K.k54*y/R(4) + K.k55*h/R(3))
+        dDII = (-R(2)/R(3)*aa + bb) / (cc + aa)
+        dDI = -R(2)/R(3) - dDII
+        dFhddHD = R(3)*(K.k52*y/R(4)*dDII + (K.k54*y/R(4) + K.k56*HM/R(2))*dDI) - (K.k53*x + K.k55*h)
+        dFydHD = R(2)*(-K.k52*y/R(4)*dDII + K.k53*x/R(3) - K.k54*y/R(4)*dDI + K.k55*h/R(3))
     end
     A = k1*ne + k57*h + k58*nHeI + kb
     B = k2*ne + k9*h + k11*y/R(2) + (k16 + k17)*HM + k1r*ne*ne
@@ -253,8 +256,8 @@ end
     p = (; deut = DD, hd, fh = R(fh), d)
     x = HII_m / mh; y = H2I_m / mh; yHD = DD ? HDI_m / mh : zero(R)
     x = ifelse(x > tiny, x, tiny)
-    yHI0 = max((nHp*mh - HII_m - H2I_m - (DD ? HDI_m / R(3) : zero(R))) / mh, tiny)
-    Dt = DD ? (R(DTOH_SEED) * yHI0 / R(2) + yHD / R(3)) : zero(R)     # D nuclei (DI/2 + HD/3); D+ is algebraic
+    # total D nuclei (D + D+ + HD) = (D/H) x total H nuclei, independent of the H state; D+ and D are algebraic in _full_fxyg
+    Dt = DD ? R(DTOH_NUMBER) * nHp : zero(R)
     ne_lag = x
     ttot = zero(R); iter = 0; njac = 0; nrs = 0
     dt_next = R(dt)
