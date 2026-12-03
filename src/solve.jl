@@ -244,6 +244,7 @@ function solve_chem!(rho::AbstractVector, e_int::AbstractVector,
     d_NH   = (hasdust && N_H  !== nothing) ? to_device(be, collect(N_H),  P) : device_zeros(be, P, (n,))
     d_NH2  = (hasdust && N_H2 !== nothing) ? to_device(be, collect(N_H2), P) : device_zeros(be, P, (n,))
 
+    highdens = highdens === nothing ? nothing : _hd_to_backend(be, highdens)
     d_rho = to_device(be, collect(rho),   P)
     d_e   = to_device(be, collect(e_int), P)
     d_HII = to_device(be, collect(HII),   P)
@@ -307,7 +308,7 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
         be = ChemistryKernels.backend(backend)
         du = P(density_units); vu2 = P((length_units / time_units)^2); tu = P(time_units); z = P(1.0 / a_value - 1.0)
         deut = deuterium && HDI !== nothing
-        hdc = highdens === nothing ? _HD_DEFAULT : highdens
+        hdc = _hd_to_backend(be, highdens === nothing ? _hd_default() : highdens)
         k! = workgroup_size > 0 ? _evolve_k_unified!(be, workgroup_size) : _evolve_k_unified!(be)
         d_HDI = deut ? HDI : device_zeros(be, P, (n,))
         k!(e_int, HII, H2I, d_HDI, rho, du, vu2, tu, P(dt), z, P(hubble), P(Om), P(OL), P(fh),
@@ -321,7 +322,7 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
         be = ChemistryKernels.backend(backend)
         du = P(density_units); vu2 = P((length_units / time_units)^2); tu = P(time_units); z = P(1.0 / a_value - 1.0)
         deut = deuterium && HDI !== nothing
-        hdc = highdens === nothing ? _HD_DEFAULT : highdens
+        hdc = _hd_to_backend(be, highdens === nothing ? _hd_default() : highdens)
         k! = workgroup_size > 0 ? _evolve_k_default!(be, workgroup_size) : _evolve_k_default!(be)
         d_HDI = deut ? HDI : device_zeros(be, P, (n,))
         k!(e_int, HII, H2I, d_HDI, rho, du, vu2, tu, P(dt), z, P(hubble), P(Om), P(OL), P(fh),
@@ -335,6 +336,7 @@ function solve_chem_device!(rho, e_int, HII, H2I, HDI = nothing;
     rate_tables, cool_tables = _resolve_tables(backend, P, rate_tables, cool_tables)
     du  = P(density_units); vu2 = P((length_units / time_units)^2)
     tu  = P(time_units);    z   = P(1.0 / a_value - 1.0)
+    highdens = highdens === nothing ? nothing : _hd_to_backend(be, highdens)
     deut = deuterium && HDI !== nothing
     d_HDI = deut ? HDI : device_zeros(be, P, (n,))
     if deut

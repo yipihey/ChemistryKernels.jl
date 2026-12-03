@@ -56,7 +56,7 @@ end
         tff = sqrt(3pi / (32 * 6.674e-8 * Float64(rho)))
         r = CKu.evolve_cell_unified(rho, e, HII, H2, HD, R(fr * tff), R(19); deuterium = true, diagnostics = Val(true))
         yHI0 = (R(0.76) * rho - HII - H2 - HD / 3) / mh
-        D0 = Float64(CKu.DTOH_SEED) * Float64(yHI0) / 2 + Float64(HD / mh) / 3
+        D0 = Float64(CKu.DTOH_NUMBER) * Float64(R(0.76) * rho / mh)          # total D nuclei = (D/H) n_H
         D1 = Float64(r.DI) / 2 + Float64(r.HDI_m / mh) / 3
         @test abs(D1 / D0 - 1) < (R === Float64 ? 1e-12 : 5e-6)
     end

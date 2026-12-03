@@ -144,7 +144,7 @@ Same contract as `evolve_cell`.  `etol` = tolerance of the embedded error estima
 @inline function evolve_cell_default(rho, e, HII_m, H2I_m, HDI_m, dt, z;
                                      hubble = 71.0, Om = 0.27, OL = 0.73, fh = FH_DEFAULT,
                                      deuterium::Bool = false, hubble_expansion::Bool = false,
-                                     adot_over_a = NaN, highdens::HighDensity = _HD_DEFAULT,
+                                     adot_over_a = NaN, highdens::HighDensity = _hd_default(),
                                      itcap::Int = _SUB_ITMAX, etol::Real = 0.02)
     R = typeof(e); mh = R(MH); tiny = R(_FULL_TINY)
     rho = ifelse(rho > R(1.0e-35), rho, R(1.0e-35))

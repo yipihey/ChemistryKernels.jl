@@ -27,12 +27,18 @@
 #  (H₂ rotation+vibration γ); the hydro γ of the host is a separate matter (see report).
 
 import EmissionKernels
+import Adapt
+import KernelAbstractions
 
-export HighDensity, k3b_hhh, k3b_effective, h2_escape_ra04, h2_escape_jeans, jeans_length,
+export HighDensity, tab_cooling, k3b_hhh, k3b_effective, h2_escape_ra04, h2_escape_jeans, jeans_length,
        cie_cooling, highdens_edot_delta, highdens_edot_direct
 
 const THREE_BODY_CHOICES = (:abn02, :pss83, :fh07, :forrey13)
-const OPACITY_CHOICES    = (:none, :ra04, :jeans)
+# :ref = CPU-only validation hook: cooling from the user function `_REF_COOLING[](rho, T, nHI, nHII, nH2, nHD, z)` (net volumetric
+# H2+HD cooling [erg cm^-3 s^-1]; must return a ForwardDiff Dual when its arguments are Duals), used by the one-zone gates to compare
+# the tables with the reference multi-level solver.  Not for production / GPU.
+const _REF_COOLING = Ref{Any}(nothing)
+const OPACITY_CHOICES    = (:none, :ra04, :jeans, :tab, :ref)
 
 """
     HighDensity(; three_body=:abn02, hhh2_ratio=1/8, opacity=:jeans, cie=true,
@@ -42,22 +48,50 @@ isbits option bundle (GPU-safe).  `three_body ∈ (:abn02,:pss83,:fh07,:forrey13
 `opacity ∈ (:none,:ra04,:jeans)`; `Ncrit` [cm⁻²] is the :jeans escape column, `Lmax` [cm] an
 optional host cap on the escape length (e.g. a collapse-core radius).
 """
-struct HighDensity
+struct HighDensity{L}
     tb::Int32
     ratio::Float32
     op::Int32
     cie::Bool
     Ncrit::Float32
     Lmax::Float32
+    dvs::Float32          # :tab opacity: velocity-gradient scale (1 = local free-fall gradient 1/t_ff(rho))
+    lt::L                 # EmissionKernels.LevelTables (Float32 tables; device arrays after `adapt`)
 end
+Adapt.@adapt_structure HighDensity
 function HighDensity(; three_body::Symbol = :abn02, hhh2_ratio::Real = 1/8,
-                       opacity::Symbol = :jeans, cie::Bool = true,
-                       Ncrit::Real = 6.5e25, Lmax::Real = Inf)
+                       opacity::Symbol = :tab, cie::Bool = true,
+                       Ncrit::Real = 6.5e25, Lmax::Real = Inf, dvdr_scale::Real = 1.0,
+                       tables = EmissionKernels.default_level_tables())
     tb = findfirst(==(three_body), THREE_BODY_CHOICES)
     op = findfirst(==(opacity), OPACITY_CHOICES)
     tb === nothing && error("three_body must be one of $(THREE_BODY_CHOICES)")
     op === nothing && error("opacity must be one of $(OPACITY_CHOICES)")
-    return HighDensity(Int32(tb), Float32(hhh2_ratio), Int32(op), cie, Float32(Ncrit), Float32(Lmax))
+    return HighDensity(Int32(tb), Float32(hhh2_ratio), Int32(op), cie, Float32(Ncrit), Float32(Lmax), Float32(dvdr_scale), tables)
+end
+
+# device copy of a HighDensity (tables moved once per host table object); CPU backend: unchanged
+const _HD_DEV_CACHE = IdDict{Any,Any}()
+function _hd_to_backend(be, hd::HighDensity)
+    be isa KernelAbstractions.CPU && return hd
+    key = (typeof(be), hd.lt.hd.data)
+    get!(_HD_DEV_CACHE, key) do
+        HighDensity(hd.tb, hd.ratio, hd.op, hd.cie, hd.Ncrit, hd.Lmax, hd.dvs, EmissionKernels.adapt_level_tables(be, hd.lt))
+    end
+end
+
+"""
+    tab_cooling(hd, rho, T, nHI, nHII, nH2, nHD, z) -> Lambda_H2 + Lambda_HD  [erg cm^-3 s^-1, > 0 cooling]
+
+Net (CMB-coupled, optically thick) H2 + HD line cooling from the EmissionKernels level tables.  Opacity: Sobolev with the
+local free-fall velocity gradient |dv/dr| = hd.dvs * sqrt(32 G rho/(3 pi)) (available per cell from rho alone; a host that
+has |div v| can pass it through `dvdr_scale`).  Reduces continuously to the thin limit; H2 and HD have separate escape
+probabilities (line by line, inside the tables).
+"""
+@inline function tab_cooling(hd::HighDensity, rho, T, nHI, nHII, nH2, nHD, z)
+    nH = nHI + nHII + 2 * nH2 + nHD
+    dvdr = typeof(rho)(hd.dvs) * EmissionKernels.freefall_gradient(rho)
+    return EmissionKernels.emiss_H2_net(hd.lt, nH, nH2, T, z, dvdr) + EmissionKernels.emiss_HD_net(hd.lt, nH, nHD, T, z, dvdr, nH2)
 end
 
 """
@@ -119,10 +153,18 @@ CIE cooling.  Pure; returns 0 when everything is off.
 @inline function highdens_edot_delta(hd::HighDensity, rho::R, T, nHI, nHII, nHeI, nde,
                                      nH2, nHD, ntot, z) where {R<:Real}
     d = zero(R)
-    if hd.op != Int32(1)           # 1 == :none, 2 == :ra04, 3 == :jeans
+    if hd.op == Int32(5)           # :ref hook
+        lam = EmissionKernels.emiss_H2(nHI, nHII, nHeI, nde, nH2, T, z) +
+              EmissionKernels.emiss_HD(nHI, nHD, T, z; nHeI = nHeI)
+        d += lam - _REF_COOLING[](rho, T, nHI, nHII, nH2, nHD, z)
+    elseif hd.op == Int32(4)           # :tab -- replace the legacy thin H2 + HD terms by the tabulated net thick cooling
+        lam = EmissionKernels.emiss_H2(nHI, nHII, nHeI, nde, nH2, T, z) +
+              EmissionKernels.emiss_HD(nHI, nHD, T, z; nHeI = nHeI)
+        d += lam - tab_cooling(hd, rho, T, nHI, nHII, nH2, nHD, z)
+    elseif hd.op != Int32(1)       # 1 == :none, 2 == :ra04, 3 == :jeans
         beta = hd.op == Int32(2) ? h2_escape_ra04(rho) : h2_escape_jeans(rho, T, ntot, nH2, hd)
         lam = EmissionKernels.emiss_H2(nHI, nHII, nHeI, nde, nH2, T, z) +
-              EmissionKernels.emiss_HD(nHI, nHD, T, z)
+              EmissionKernels.emiss_HD(nHI, nHD, T, z; nHeI = nHeI)
         d += (one(R) - beta) * lam
     end
     hd.cie && (d -= cie_cooling(rho, T, nH2))
@@ -140,9 +182,19 @@ so that `cooling_edot(…, nH2 = 0, nHD = 0) + highdens_edot_direct(…)` equals
 """
 @inline function highdens_edot_direct(hd::HighDensity, rho::R, T, nHI, nHII, nHeI, nde,
                                       nH2, nHD, ntot, z) where {R<:Real}
+    if hd.op == Int32(5)
+        d = -_REF_COOLING[](rho, T, nHI, nHII, nH2, nHD, z)
+        hd.cie && (d -= cie_cooling(rho, T, nH2))
+        return d
+    end
+    if hd.op == Int32(4)
+        d = -tab_cooling(hd, rho, T, nHI, nHII, nH2, nHD, z)
+        hd.cie && (d -= cie_cooling(rho, T, nH2))
+        return d
+    end
     beta = hd.op == Int32(2) ? h2_escape_ra04(rho) : h2_escape_jeans(rho, T, ntot, nH2, hd)
     lam = EmissionKernels.emiss_H2(nHI, nHII, nHeI, nde, nH2, T, z) +
-          EmissionKernels.emiss_HD(nHI, nHD, T, z)
+          EmissionKernels.emiss_HD(nHI, nHD, T, z; nHeI = nHeI)
     d = -beta * lam
     hd.cie && (d -= cie_cooling(rho, T, nH2))
     return d

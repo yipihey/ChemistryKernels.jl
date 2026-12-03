@@ -25,7 +25,9 @@ using ForwardDiff
 
 export evolve_cell_unified
 
-const _HD_DEFAULT = HighDensity()
+# default option bundle, built lazily (it holds the EmissionKernels level tables; not baked into the precompile image)
+const _HD_DEFAULT_REF = Ref{Any}(nothing)
+_hd_default() = (r = _HD_DEFAULT_REF[]; r === nothing ? (_HD_DEFAULT_REF[] = HighDensity()) : r)
 const _UF_TINY    = 1.0e-20     # input domain guard only (rho, e, HI >= tiny)
 const _JMAX      = 8           # max accepted steps a Rosenbrock-W Jacobian is reused
 const _NE_TOL     = 1.0e-4      # relative convergence of the n_e Newton (polished by one implicit-function step)
@@ -232,7 +234,7 @@ its opacity must be `:ra04` or `:jeans`.
 @inline function evolve_cell_unified(rho, e, HII_m, H2I_m, HDI_m, dt, z;
                                      hubble = 71.0, Om = 0.27, OL = 0.73, fh = FH_DEFAULT,
                                      deuterium::Bool = false, hubble_expansion::Bool = false,
-                                     adot_over_a = NaN, highdens::HighDensity = _HD_DEFAULT,
+                                     adot_over_a = NaN, highdens::HighDensity = _hd_default(),
                                      itcap::Int = 2000, rtol::Real = 1.0e-3, jmax::Int = _JMAX, lag::Bool = true,
                                      diagnostics::Val{D} = Val(false),
                                      trace::Val{TR} = Val(false)) where {D,TR}

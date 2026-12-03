@@ -13,11 +13,12 @@ include(joinpath(@__DIR__, "..", "prototypes", "highdens_collapse.jl"))
     @test k3b_effective(1000.0, 1.0e10, 0.0, hd) ≈ k3b_hhh(1000.0, 2)
     @test k3b_effective(1000.0, 1.0e10, 4.0e10, hd) ≈ k3b_hhh(1000.0, 2) * (1 + 0.125 * 4)
     @test_throws ErrorException HighDensity(three_body = :nope)
-    @test isbitstype(HighDensity)
+    @test isbitstype(typeof(ChemistryKernels.Adapt.adapt(Array, hd)))                 # tables are Float32 arrays: not isbits on the host; the device form (after `adapt`) is
+    @test all(isbitstype, (Int32, Float32, Bool))
 end
 
 @testset "highdens: opacity and CIE" begin
-    hd = HighDensity()
+    hd = HighDensity(opacity = :jeans)
     rho = 2.2e-12; T = 1500.0; nH2 = 0.45 * rho / ChemistryKernels.MH * 0.76
     β_ra = h2_escape_ra04(rho)
     β_j  = h2_escape_jeans(rho, T, rho / ChemistryKernels.MH * 0.9, nH2, hd)
@@ -28,8 +29,8 @@ end
     @test cie_cooling(1e-10, 2000.0, 1e13) > 0
     @test cie_cooling(1e-10, 2000.0, 1e13) / cie_cooling(1e-10, 1000.0, 1e13) ≈ 16 rtol = 1e-6
     # thin→thick: line correction restores cooling (Δė ≥ 0 before CIE), Float32 == Float64
-    d64 = highdens_edot_delta(HighDensity(cie = false), 1e-12, 1000.0, 1e11, 1e3, 1e10, 1e3, 1e11, 0.0, 3e11, 19.0)
-    d32 = highdens_edot_delta(HighDensity(cie = false), 1f-12, 1000f0, 1f11, 1f3, 1f10, 1f3, 1f11, 0f0, 3f11, 19f0)
+    d64 = highdens_edot_delta(HighDensity(cie = false, opacity = :jeans), 1e-12, 1000.0, 1e11, 1e3, 1e10, 1e3, 1e11, 0.0, 3e11, 19.0)
+    d32 = highdens_edot_delta(HighDensity(cie = false, opacity = :jeans), 1f-12, 1000f0, 1f11, 1f3, 1f10, 1f3, 1f11, 0f0, 3f11, 19f0)
     @test d64 > 0
     @test Float64(d32) ≈ d64 rtol = 5e-3
 end

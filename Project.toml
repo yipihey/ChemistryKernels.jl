@@ -1,7 +1,7 @@
 name = "ChemistryKernels"
 uuid = "1a2b3c4d-0009-4000-8000-000000000009"
 authors = ["T. Abel and contributors"]
-version = "0.2.0"
+version = "0.3.0"
 
 # Table-free, device-agnostic reimplementation of the v2026 reduced primordial+D
 # chemistry/cooling network (the model in lib/MultiCode/deps/grackle_reduced.c).
@@ -27,7 +27,7 @@ ChemistryKernelsCUDAExt = "CUDA"
 
 [compat]
 Adapt = "3, 4"
-EmissionKernels = "0.1.2"
+EmissionKernels = "0.2"
 ForwardDiff = "0.10, 1"
 StaticArrays = "1"
 KernelAbstractions = "0.9"
