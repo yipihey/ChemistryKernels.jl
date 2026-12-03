@@ -341,7 +341,7 @@ Replaces the single RA04/Jeans beta that was applied to both molecules.
 | R02 central shell (Ripamonti & Abel 2004) | T within 12 % at 4 of 5 points; at n_H = 1.1e11 T = 1109 K vs 913 K (21 %): the multi-level reference with the same Sobolev gives 1100 K, so the difference is R02's own radiative-transfer opacity model, not the tables (tolerance there set to 25 %, documented in the tests) |
 | cost per cell, default solver, deuterium, Float32, 1 thread | 169 / 345 us at n_H 1e4-1e7 / 1e7-1e10 vs baseline 168 / 345 us (high-density) |
 | existing ChemistryKernels and EmissionKernels suites | pass (frozen cooling values regenerated for the intentional HDlow/He change) |
-| CPU == CUDA parity (`test/test_hd_cuda.jl`) | GPU_RESULT_PLACEHOLDER |
+| CPU == CUDA parity (`test/test_hd_cuda.jl`) | A6000, 256 cells per class, Float32, deuterium, tables on the device: CPU vs CUDA e max 5.3e-7 / 5.0e-7 (n_H 1e4-1e7 / 1e7-1e10), HD p99 4.7e-7 / 4.0e-7 (run under gpu.lock, ~1 min) |
 
 Findings during implementation: (i) a 4-D opacity-only table was insufficient: at n_H ~ 1e11 the gas is molecular and H2-H2 collisions change the vibrational cooling,
 so the H2 table has a fifth axis sqrt(f_H2); (ii) linear interpolation in T_c needed 21 nodes (0.1 dex) for 0.3 % median error; (iii) for T/T_c above the table or T_c below it the CMB has no effect on any line,
