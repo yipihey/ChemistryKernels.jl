@@ -34,10 +34,11 @@ export HighDensity, tab_cooling, k3b_hhh, k3b_effective, h2_escape_ra04, h2_esca
        cie_cooling, highdens_edot_delta, highdens_edot_direct
 
 const THREE_BODY_CHOICES = (:abn02, :pss83, :fh07, :forrey13)
-# :ref = CPU-only validation hook: cooling from the user function `_REF_COOLING[](rho, T, nHI, nHII, nH2, nHD, z)` (net volumetric
+# :ref = CPU-only validation hook: cooling from the user function `ref(rho, T, nHI, nHII, nH2, nHD, z)` given as `HighDensity(...; ref = f)` (net volumetric
 # H2+HD cooling [erg cm^-3 s^-1]; must return a ForwardDiff Dual when its arguments are Duals), used by the one-zone gates to compare
 # the tables with the reference multi-level solver.  Not for production / GPU.
-const _REF_COOLING = Ref{Any}(nothing)
+@inline _ref_call(::Nothing, ::Type{Rt}, args...) where {Rt} = zero(Rt)          # production / GPU: no hook (type-level dispatch)
+@inline _ref_call(f, ::Type{Rt}, args...) where {Rt} = convert(Rt, f(args...))::Rt
 const OPACITY_CHOICES    = (:none, :ra04, :jeans, :tab, :ref)
 
 """
@@ -48,7 +49,7 @@ isbits option bundle (GPU-safe).  `three_body ∈ (:abn02,:pss83,:fh07,:forrey13
 `opacity ∈ (:none,:ra04,:jeans)`; `Ncrit` [cm⁻²] is the :jeans escape column, `Lmax` [cm] an
 optional host cap on the escape length (e.g. a collapse-core radius).
 """
-struct HighDensity{L}
+struct HighDensity{L,F}
     tb::Int32
     ratio::Float32
     op::Int32
@@ -57,17 +58,18 @@ struct HighDensity{L}
     Lmax::Float32
     dvs::Float32          # :tab opacity: velocity-gradient scale (1 = local free-fall gradient 1/t_ff(rho))
     lt::L                 # EmissionKernels.LevelTables (Float32 tables; device arrays after `adapt`)
+    reff::F               # validation hook function for opacity = :ref (nothing in production)
 end
 Adapt.@adapt_structure HighDensity
 function HighDensity(; three_body::Symbol = :abn02, hhh2_ratio::Real = 1/8,
                        opacity::Symbol = :tab, cie::Bool = true,
                        Ncrit::Real = 6.5e25, Lmax::Real = Inf, dvdr_scale::Real = 1.0,
-                       tables = EmissionKernels.default_level_tables())
+                       tables = EmissionKernels.default_level_tables(), ref = nothing)
     tb = findfirst(==(three_body), THREE_BODY_CHOICES)
     op = findfirst(==(opacity), OPACITY_CHOICES)
     tb === nothing && error("three_body must be one of $(THREE_BODY_CHOICES)")
     op === nothing && error("opacity must be one of $(OPACITY_CHOICES)")
-    return HighDensity(Int32(tb), Float32(hhh2_ratio), Int32(op), cie, Float32(Ncrit), Float32(Lmax), Float32(dvdr_scale), tables)
+    return HighDensity(Int32(tb), Float32(hhh2_ratio), Int32(op), cie, Float32(Ncrit), Float32(Lmax), Float32(dvdr_scale), tables, ref)
 end
 
 # device copy of a HighDensity (tables moved once per host table object); CPU backend: unchanged
@@ -76,7 +78,7 @@ function _hd_to_backend(be, hd::HighDensity)
     be isa KernelAbstractions.CPU && return hd
     key = (typeof(be), hd.lt.hd.data)
     get!(_HD_DEV_CACHE, key) do
-        HighDensity(hd.tb, hd.ratio, hd.op, hd.cie, hd.Ncrit, hd.Lmax, hd.dvs, EmissionKernels.adapt_level_tables(be, hd.lt))
+        HighDensity(hd.tb, hd.ratio, hd.op, hd.cie, hd.Ncrit, hd.Lmax, hd.dvs, EmissionKernels.adapt_level_tables(be, hd.lt), hd.reff)
     end
 end
 
@@ -156,7 +158,7 @@ CIE cooling.  Pure; returns 0 when everything is off.
     if hd.op == Int32(5)           # :ref hook
         lam = EmissionKernels.emiss_H2(nHI, nHII, nHeI, nde, nH2, T, z) +
               EmissionKernels.emiss_HD(nHI, nHD, T, z; nHeI = nHeI)
-        d += lam - _REF_COOLING[](rho, T, nHI, nHII, nH2, nHD, z)
+        d += lam - _ref_call(hd.reff, typeof(lam), rho, T, nHI, nHII, nH2, nHD, z)
     elseif hd.op == Int32(4)           # :tab -- replace the legacy thin H2 + HD terms by the tabulated net thick cooling
         lam = EmissionKernels.emiss_H2(nHI, nHII, nHeI, nde, nH2, T, z) +
               EmissionKernels.emiss_HD(nHI, nHD, T, z; nHeI = nHeI)
@@ -183,7 +185,7 @@ so that `cooling_edot(…, nH2 = 0, nHD = 0) + highdens_edot_direct(…)` equals
 @inline function highdens_edot_direct(hd::HighDensity, rho::R, T, nHI, nHII, nHeI, nde,
                                       nH2, nHD, ntot, z) where {R<:Real}
     if hd.op == Int32(5)
-        d = -_REF_COOLING[](rho, T, nHI, nHII, nH2, nHD, z)
+        d = -_ref_call(hd.reff, typeof(rho * T * nHI * nH2), rho, T, nHI, nHII, nH2, nHD, z)
         hd.cie && (d -= cie_cooling(rho, T, nH2))
         return d
     end

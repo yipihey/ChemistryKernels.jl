@@ -6,8 +6,8 @@ using Test, Printf, ForwardDiff
 using ChemistryKernels
 import EmissionKernels
 const CK = ChemistryKernels
-include(joinpath(dirname(pathof(EmissionKernels)), "..", "ref", "MultiLevel.jl"))
-const ML = MultiLevel
+@isdefined(MultiLevel) || include(joinpath(dirname(pathof(EmissionKernels)), "..", "ref", "MultiLevel.jl"))
+@isdefined(ML) || (global ML = MultiLevel)
 const G = 6.674e-8; const MHc = CK.MH; const KB = CK.KBOLTZ; const FH = 0.76
 const hdL = ML.load_hd(); const h2pL = ML.load_h2(parity = :para); const h2oL = ML.load_h2(parity = :ortho)
 const FHE = (1 - FH) / (4 * FH)
@@ -40,7 +40,7 @@ function ref_cooling(rho, T, nHI, nHII, nH2, nHD, z)
 end
 
 function collapse(opacity; z, T0 = 200.0, xe = 1e-4, fH2 = 1e-3, fHD = 3e-8, nmax = 1e12, dtfrac = 0.04, marks = 10.0 .^ (3:12))
-    hdp = CK.HighDensity(opacity = opacity)
+    hdp = opacity === :ref ? CK.HighDensity(opacity = :ref, ref = ref_cooling) : CK.HighDensity(opacity = opacity)
     rho = 1e2 * MHc / FH; e = KB * T0 / ((2 / 3) * 1.22 * MHc)
     HII = xe * FH * rho; H2 = fH2 * rho; HD = fHD * rho
     out = []; mi = 1; Dmax = 0.0
@@ -71,7 +71,6 @@ const FULL = get(ENV, "CK_ONEZONE_FULL", "0") == "1"
 end
 
 @testset "one-zone collapse: tables vs reference multi-level" begin
-    CK._REF_COOLING[] = ref_cooling
     for z in (FULL ? (21.8, 0.0) : (21.8,))
         a = collapse(:tab; z = z, marks = 10.0 .^ (3:(FULL ? 12 : 8))); b = collapse(:ref; z = z, marks = 10.0 .^ (3:(FULL ? 12 : 8)))
         for (ra, rb) in zip(a, b)
