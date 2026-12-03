@@ -2,12 +2,14 @@
 # multi-level solver (EmissionKernels ref/MultiLevel.jl, evaluated on the fly with the cell's own composition and the
 # same Sobolev opacity), through the SAME chemistry/solver.   n_H 1e2 -> 1e12, z = 21.8 (T_CMB = 62 K) and z = 0 (no CMB).
 # Also: D nuclei conservation (D + D+ + HD = (D/H) n_H) to round-off through the collapse.
+module OneZoneHDGate
 using Test, Printf, ForwardDiff
 using ChemistryKernels
 import EmissionKernels
 const CK = ChemistryKernels
-@isdefined(MultiLevel) || include(joinpath(dirname(pathof(EmissionKernels)), "..", "ref", "MultiLevel.jl"))
-@isdefined(ML) || (global ML = MultiLevel)
+include(joinpath(dirname(pathof(EmissionKernels)), "..", "ref", "MultiLevel.jl"))
+using .MultiLevel
+const ML = MultiLevel
 const G = 6.674e-8; const MHc = CK.MH; const KB = CK.KBOLTZ; const FH = 0.76
 const hdL = ML.load_hd(); const h2pL = ML.load_h2(parity = :para); const h2oL = ML.load_h2(parity = :ortho)
 const FHE = (1 - FH) / (4 * FH)
@@ -81,3 +83,5 @@ end
         end
     end
 end
+
+end # module

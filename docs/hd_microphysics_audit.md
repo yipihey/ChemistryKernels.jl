@@ -306,6 +306,49 @@ for s in compare data_checks optical_depth sensitivity table_prototype chem_audi
 Figures: `microphysics/figs/fig1_cooling_maps.png` (exact Λ and relative errors of the production form, the HD subtraction form and H2 alone; z = 21.8),
 `fig2_curves.png` (Λ(T/T_CMB) at four densities), `fig3_data_checks.png` (fit functions vs reference), `fig4_detailed_balance.png` (rate pairs vs equilibrium constants), `fig5_optical_depth.png`.
 
+## 10. Implemented (branch `hd-microphysics`, EmissionKernels branch `net-cooling-cmb`)
+
+Design note of the cooling side: `EmissionKernels.jl/docs/level_tables.md`.  Versions: EmissionKernels 0.2.0, ChemistryKernels 0.3.0 (compat `EmissionKernels = "0.2"`).
+
+**ChemistryKernels (reaction network and solver)**
+
+| item | change | check |
+|---|---|---|
+| D bookkeeping (`subcycle_full.jl`) | D + D+ + HD = (D/H) n_H carried against the TOTAL H nuclei, independent of the H state; D+ no longer double counted (neutral D = 2(Dt - HD/3) - D+); analytic Jacobian pieces updated; unified solver seeds the same way | `test_onezone_hd`: molecular cell (x_H2 = 0.45) reaches > 50 % of the D budget and HD/3 <= (D/H) n_H to 1e-12 (old: capped at (D/H) n_HI) |
+| D/H | `DTOH_NUMBER = 2.527e-5` (Cooke et al. 2018, `2018ApJ...855..102C`, refereed), `DTOH_SEED = 2 DTOH_NUMBER` (was 3.4e-5) | `test_detailed_balance` |
+| k54/k55 | `k55 = k54 / K_eq`, K_eq from the H2/HD partition functions (Chebyshev fit, 1.6 %, `scripts/fit_keq_neutral.jl`), DeltaH0/R = 412 K (Galli & Palla 2002) | k54/k55 vs exact K_eq within 3 % for 30-4000 K |
+| cooling | `HighDensity{L,F}` carries the EmissionKernels level tables; `opacity = :tab` is the new default (net, CMB-coupled, per-molecule escape probability); `:ref` is a CPU-only validation hook (type-level dispatch, nothing in GPU code); tables are moved to the device once per backend (`_hd_to_backend`) | below |
+| He as HD partner | enters cooling only (EmissionKernels: He is in the HD tables and in `HDlowHe`); no chemistry rate involves He + HD, so nothing changed in the network | |
+
+**EmissionKernels (all cooling physics)**: reference multi-level solvers and data (`ref/`), the Phi tables and generator (`scripts/build_level_tables.jl`),
+`Lambda = [B(T) - B(T_CMB)] Phi(ln n_H, ln T/T_CMB, ln T_CMB, w, sqrt f_H2)` (Float32, exact zero and correct sign at T_CMB by construction, no gate, no floor),
+HD gate and 1e-32 floor removed (`_two_level_cooling` = `(lte/s)*low`, guarded only by the number format's `floatmin`; HD net of the CMB, He partner, `HDlow` refit for 10-40 K).
+The 1e-32 edit in the EmissionKernels main working tree is NOT part of the branch (and is superseded by it).
+
+**Opacity**: Sobolev, line by line, self-consistent with the populations, separately for HD and H2; `xi = n_X/|dv/dr|` with `|dv/dr| = sqrt(32 G rho/(3 pi))`
+(local free-fall gradient: needs only the cell density; a host with |div v| passes `dvdr_scale`).  `xi = 0` is a table node: the thin limit is continuous.
+Replaces the single RA04/Jeans beta that was applied to both molecules.
+
+**Gates** (all CPU Float64/Float32 unless stated)
+
+| gate | result |
+|---|---|
+| table vs reference multi-level, 300 random points (n_H 1e2-1e12, T/T_CMB 0.3-8, opacity 0 or 1e8-1e18, f_H2 4e-4-4e-3...1) | HD median 0.33 %, p99 4 %, max 7 %; H2 median 1.1 %, p99 8.7 %, max 17 % (corner: optically thick H2 at xi ~ 1e20, coarse opacity axis) |
+| Lambda = 0 at T_CMB, sign below / above | exact (`level_deltaB`); 438 sign/zero checks pass, Float32 and Float64 |
+| C^1: AD derivative vs central FD across node faces and table edges; unified-solver J.v gate (existing suite) | pass (< 2e-4) |
+| one-zone free-fall collapse n_H 1e3 -> 1e12 through the SAME solver, tables vs on-the-fly multi-level reference with the cell's own composition | z = 21.8: T(e) <= 0.9 %, x_H2 <= 0.2 %, x_HD <= 1.8 %; z = 0 (no CMB): T <= 0.9 %, x_H2 <= 0.3 %, x_HD <= 1.9 % (after bounding the lookup T_c, below) |
+| IGM history z = 200 -> 20 in Float32 and Float64 (existing suite) | pass (the product form needed the `floatmin` guard: a Float32 AD Jacobian went NaN at T ~ 10 K) |
+| R02 central shell (Ripamonti & Abel 2004) | T within 12 % at 4 of 5 points; at n_H = 1.1e11 T = 1109 K vs 913 K (21 %): the multi-level reference with the same Sobolev gives 1100 K, so the difference is R02's own radiative-transfer opacity model, not the tables (tolerance there set to 25 %, documented in the tests) |
+| cost per cell, default solver, deuterium, Float32, 1 thread | 169 / 345 us at n_H 1e4-1e7 / 1e7-1e10 vs baseline 168 / 345 us (high-density) |
+| existing ChemistryKernels and EmissionKernels suites | pass (frozen cooling values regenerated for the intentional HDlow/He change) |
+| CPU == CUDA parity (`test/test_hd_cuda.jl`) | GPU_RESULT_PLACEHOLDER |
+
+Findings during implementation: (i) a 4-D opacity-only table was insufficient: at n_H ~ 1e11 the gas is molecular and H2-H2 collisions change the vibrational cooling,
+so the H2 table has a fifth axis sqrt(f_H2); (ii) linear interpolation in T_c needed 21 nodes (0.1 dex) for 0.3 % median error; (iii) for T/T_c above the table or T_c below it the CMB has no effect on any line,
+so Phi is looked up at the nearest tabulated T_c with T/T_c <= 100 while B(T) - B(T_c) keeps the actual T_c; (iv) a type-unstable validation hook (`Ref{Any}`) had doubled the cost of every chemistry call.
+
+Not changed / limits: HD ladder J <= 8 and no v > 0 (HD table underestimates above ~1000 K, where H2 dominates by > 100x); no HD + H+/e- data; o:p fixed 3:1; table composition baked as in the EmissionKernels note; H2 table valid for f_H2 in [0, 1] (linear in sqrt f_H2); x_e = 1e-5 baked (H2 per-molecule dependence <= 4 % for x_e <= 1e-4).
+
 ## References (SciX bibcodes; REF = refereed per SciX, checked 3 Dec 2026)
 
 Galli & Palla 1998 `1998A&A...335..403G` (REF); Galli & Palla 2002 `2002P&SS...50.1197G` (REF); Galli & Palla 2013 `2013ARA&A..51..163G` (REF, ARA&A review; not used for numbers);
