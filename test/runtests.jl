@@ -42,6 +42,7 @@ ORACLE || @info "C-grackle oracle (libchem_oracle.dylib) absent — skipping gra
     include("test_unified.jl")
     include("test_default.jl")
     include("test_default_jac.jl")
+    include("test_default_accuracy.jl")
     include("test_driver.jl")
     include("test_onezone.jl")
     include("test_detailed_balance.jl")

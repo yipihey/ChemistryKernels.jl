@@ -1,5 +1,5 @@
-# The default solver's two-pass Jacobian (`_full_jac_2p`: dF/d(x,y,HD) at fixed T + dF/dT (x) dT/du) against the full 4-partial AD
-# (`_full_jac_ad4`), a finite-difference J.v gate, and the H / D nuclei budgets over a free-fall collapse.
+# The default solver's two-pass Jacobian (`_full_jac_2p`: dF/d(x,y,HD) at fixed T + dF/dT (x) dT/du) against the full 5-partial AD
+# (`_full_jac_ad4`, 5 partials: state (x, y, h, e, HD)), a finite-difference J.v gate, and the H / D nuclei budgets over a free-fall collapse.
 using Test, ChemistryKernels, Random
 const CKj = ChemistryKernels
 @testset "default solver: analytic Jacobian" begin
@@ -14,7 +14,7 @@ const CKj = ChemistryKernels
         nHeI, nHeII, nHeIII = CKj.helium_equilibrium(K.she1, K.she2, K.k3, K.k4, K.k5, K.k6, x, nHe)
         HM, H2II = CKj._molecular_intermediates(h, x, x, y, K)
         cc = (; Hrem = max(fh * d - HM - H2II, R(1e-20)), ne0 = nHeII + 2nHeIII - HM + H2II / 2, nHeI, nHeII, nHeIII, nHp = fh * d, nHe, hd, rho, zt, Dt = R(2.527e-5) * (fh * d))
-        return (; rho, x, y, e, hdv = R(1e-9) * d, cc, Hz, cr, p)
+        return (; rho, x, y, h, e, hdv = R(1e-9) * d, cc, Hz, cr, p)
     end
     rng = MersenneTwister(11)
     u(a, b) = 10^(a + (b - a) * rand(rng))
@@ -22,26 +22,26 @@ const CKj = ChemistryKernels
                 :halo => () -> (u(0, 4), u(2.7, 4), u(-4, -1.5), u(-6, -3), 19.0),
                 :core => () -> (u(8, 16), u(2.9, 3.5), u(-12, -8), u(-2, log10(0.45)), 19.0),
                 :dlte => () -> (u(6, 12), u(2.5, 3.5), u(-12, -9), u(-3, log10(0.45)), 19.0))     # dense, deuterated, LTE-stiff
-    rowerr(A, B) = maximum(abs(A[i, j] - B[i, j]) / (maximum(abs, B[i, :]) + 1e-300) for i in 1:4, j in 1:4)
+    rowerr(A, B) = maximum(abs(A[i, j] - B[i, j]) / (maximum(abs, B[i, :]) + 1e-300) for i in 1:5, j in 1:5)
     for DD in (false, true), (name, gen) in sets
         e64 = Float64[]; e32a = Float64[]; e32b = Float64[]; fdv = Float64[]
         for _ in 1:60
             nH, T, xe, fH2, z = gen(); s = ctx(nH, T, xe, fH2, z, Float64, DD); s32 = ctx(nH, T, xe, fH2, z, Float32, DD)
-            A = CKj._full_jac_ad4(s.x, s.y, s.hdv, s.e, s.x, s.y, s.hdv, s.cc, s.Hz, s.cr, s.p, s.rho, false, 0.0, Val(DD))
-            B = CKj._full_jac_2p(s.x, s.y, s.hdv, s.e, s.cc, s.Hz, s.cr, s.p, s.rho, false, 0.0, Val(DD))
+            A = CKj._full_jac_ad4(s.x, s.y, s.h, s.hdv, s.e, s.cc, s.Hz, s.cr, s.p, s.rho, false, 0.0, Val(DD))
+            B = CKj._full_jac_2p(s.x, s.y, s.h, s.hdv, s.e, s.cc, s.Hz, s.cr, s.p, s.rho, false, 0.0, Val(DD))
             push!(e64, rowerr(B, A))
             # f32: both against the f64 AD at the f32-rounded state (the f32 noise of the cancelling net rates is the same for both)
-            a32 = CKj._full_jac_ad4(s32.x, s32.y, s32.hdv, s32.e, s32.x, s32.y, s32.hdv, s32.cc, s32.Hz, s32.cr, s32.p, s32.rho, false, 0f0, Val(DD))
-            b32 = CKj._full_jac_2p(s32.x, s32.y, s32.hdv, s32.e, s32.cc, s32.Hz, s32.cr, s32.p, s32.rho, false, 0f0, Val(DD))
+            a32 = CKj._full_jac_ad4(s32.x, s32.y, s32.h, s32.hdv, s32.e, s32.cc, s32.Hz, s32.cr, s32.p, s32.rho, false, 0f0, Val(DD))
+            b32 = CKj._full_jac_2p(s32.x, s32.y, s32.h, s32.hdv, s32.e, s32.cc, s32.Hz, s32.cr, s32.p, s32.rho, false, 0f0, Val(DD))
             s64 = ctx(nH, T, xe, fH2, z, Float64, DD)
-            ref = CKj._full_jac_ad4(Float64(s32.x), Float64(s32.y), Float64(s32.hdv), Float64(s32.e), 0.0, 0.0, 0.0, s64.cc, s64.Hz, s64.cr, s64.p, s64.rho, false, 0.0, Val(DD))
+            ref = CKj._full_jac_ad4(Float64(s32.x), Float64(s32.y), Float64(s32.h), Float64(s32.hdv), Float64(s32.e), s64.cc, s64.Hz, s64.cr, s64.p, s64.rho, false, 0.0, Val(DD))
             push!(e32a, rowerr(Float64.(a32), ref)); push!(e32b, rowerr(Float64.(b32), ref))
-            # finite-difference J.v gate (f64, central, relative steps): u = (x, y, e, HD)
-            sc = [s.x, s.y, s.e, s.hdv]; v = randn(rng, 4) .* sc
-            F(w) = CKj._full_F(CKj.SVector{4,Float64}(w...), s.cc, s.Hz, s.cr, s.p, s.rho, false, 0.0, Val(DD))
-            u0 = [s.x, s.y, s.e, s.hdv]; ε = 1e-6
+            # finite-difference J.v gate (f64, central, relative steps): u = (x, y, h, e, HD)
+            sc = [s.x, s.y, s.h, s.e, s.hdv]; v = randn(rng, 5) .* sc
+            F(w) = CKj._full_F(CKj.SVector{5,Float64}(w...), s.cc, s.Hz, s.cr, s.p, s.rho, false, 0.0, Val(DD))
+            u0 = [s.x, s.y, s.h, s.e, s.hdv]; ε = 1e-6
             fd = Vector(F(u0 .+ ε .* v) - F(u0 .- ε .* v)) ./ (2ε); jv = Vector(B * v)
-            DD || (fd[4] = 0.0; jv[4] = 0.0)
+            DD || (fd[5] = 0.0; jv[5] = 0.0)
             push!(fdv, maximum(abs.(fd .- jv) ./ (abs.(fd) .+ abs.(jv) .+ 1e-300 .+ 1e-8 .* maximum(abs.(fd)))))
         end
         @test maximum(e64) < 1e-7                        # same derivative as the 4-partial AD (f64: ~1e-9 = the AD's truncated T iteration)
