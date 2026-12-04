@@ -11,7 +11,7 @@ include(joinpath(dirname(pathof(EmissionKernels)), "..", "ref", "MultiLevel.jl")
 using .MultiLevel
 const ML = MultiLevel
 const G = 6.674e-8; const MHc = CK.MH; const KB = CK.KBOLTZ; const FH = 0.76
-const hdL = ML.load_hd(); const h2pL = ML.load_h2(parity = :para); const h2oL = ML.load_h2(parity = :ortho)
+const hdL = ML.load_hd(); const h2bL = ML.load_h2(parity = :both)       # one combined ortho+para ladder (thermal o:p via H / H+ conversion)
 const FHE = (1 - FH) / (4 * FH)
 
 function ref_lambda(rho, T, nHI, nHII, nH2, nHD, z)      # plain Float64 values
@@ -19,7 +19,7 @@ function ref_lambda(rho, T, nHI, nHII, nH2, nHD, z)      # plain Float64 values
     Tc = 2.725 * (1 + z); dvdr = EmissionKernels.freefall_gradient(rho)
     d = (H = nHI, He = FHE * nH, oH2 = 0.75nH2, pH2 = 0.25nH2, Hp = nHII)
     lam = 0.0
-    nH2 > 0 && (lam += nH2 * (0.75 * ML.net_cooling_thick(h2oL, T, Tc, d, 0.75nH2 / dvdr)[1] + 0.25 * ML.net_cooling_thick(h2pL, T, Tc, d, 0.25nH2 / dvdr)[1]))
+    nH2 > 0 && (lam += nH2 * ML.net_cooling_thick(h2bL, T, Tc, d, nH2 / dvdr)[1])
     nHD > 0 && (lam += nHD * ML.net_cooling_thick(hdL, T, Tc, d, nHD / dvdr)[1])
     return lam
 end
