@@ -44,17 +44,14 @@ end
     ]
     @test maximum(probabilities) - minimum(probabilities) < 5e-15
 
+    # HyRec-2 EMLA (table path): the CMB photoionisation rate depends on T_rad only (T_m enters through the A(T_m,T_r)
+    # recombination coefficients, a genuine multi-level effect), and agrees with the analytic path.
     cr = ChemistryKernels.cmb_rates(trad)
     rt = build_rate_tables(; N=2048, backend=:cpu, precision=Float64)
-    tabulated = [
-        ChemistryKernels.table_rates_mixing(
-            rt, tb, n_hi, n_hi, hz, cr).k2 /
-        (recfast_alpha(tb) * 1.0e6)
-        for tb in (0.8trad, trad, 1.2trad)
-    ]
-    @test (maximum(tabulated) - minimum(tabulated)) /
-          sum(tabulated) * length(tabulated) < 1e-7
-    @test isapprox(tabulated[2], probabilities[2]; rtol=2e-5)
+    kb = [ChemistryKernels.table_rates_mixing(rt, tb, n_hi, n_hi, hz, cr).k_beta1s for tb in (0.8trad, trad, 1.2trad)]
+    @test (maximum(kb) - minimum(kb)) / kb[2] < 1e-12
+    ka = ChemistryKernels.build_rates_mixing(trad, trad, n_hi, n_hi, hz)
+    @test isapprox(ChemistryKernels.table_rates_mixing(rt, trad, n_hi, n_hi, hz, cr).k2, ka.k2; rtol=2e-5)
 end
 
 @testset "stable hydrogen Saha complement" begin

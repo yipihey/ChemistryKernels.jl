@@ -260,6 +260,7 @@ end
     Dt = DD ? R(DTOH_NUMBER) * nHp : zero(R)
     ne_lag = x
     ttot = zero(R); iter = 0; njac = 0; nrs = 0
+    cr0 = cmb_rates(comp2_cmb(z0))     # T_rad is frozen unless the host evolves z: build the (HyRec-EMLA-bearing) CMB rate set once
     dt_next = R(dt)
     one_ = one(R)
     Jc = zero(SMatrix{4,4,R}); jage = 0; jvalid = false; jfresh = false
@@ -270,7 +271,7 @@ end
             zt = (one_ + z0) * exp(-Hz_ad * ttot) - one_
             Tc = comp2_cmb(zt); Hz = hubble_z_of(zt; hubble = hubble, Om = Om, OL = OL); cr = cmb_rates(Tc)
         else
-            zt = z0; Hz = Hz0; cr = cmb_rates(comp2_cmb(z0))
+            zt = z0; Hz = Hz0; cr = cr0
         end
         # algebraic closure at the start of the sub-step (H-, H2+, He stages from the previous n_e; lagged one sub-step)
         Hrem0 = max(nHp - yHD/R(3), tiny)

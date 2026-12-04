@@ -34,6 +34,7 @@ ORACLE || @info "C-grackle oracle (libchem_oracle.dylib) absent — skipping gra
     end
     # ── table-free suites (always; the Linux/CI gate) ────────────────────────
     include("test_rates_cmb.jl")
+    include("test_hyrec_rates.jl")
     include("test_equilibrium.jl")
     include("test_network_step.jl")
     include("test_dense_threebody.jl")

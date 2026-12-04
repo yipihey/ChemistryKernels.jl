@@ -168,6 +168,7 @@ include("dense.jl")
 include("highdens.jl")
 # Wave 4 — driver: Peebles recombination, the sub-cycle, and the host boundary.
 include("recombination.jl")
+include("hyrec_rates.jl")        # HyRec-2 EMLA effective H recombination (k2, k_beta1s) — used by the stiff solvers
 include("rate_tables.jl")     # optional log–log rate lookup (uses recombination + rates_*)
 include("subcycle.jl")
 include("unified.jl")             # ONE gate-free implicit solver (Rosenbrock-W ROS2, AD Jacobian)

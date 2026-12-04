@@ -166,8 +166,7 @@ convention, `H2I_m` = 2·n(H₂)·m_H).  Pure; ~2× cheaper per substep than `ev
         # closed form.  The sub-dominant H⁻ destruction terms (k14,k16-k19) are dropped
         # (they matter only when x_HII~1 at recombination, where f_H2≪1e-6 anyway).
         if rate_tables === nothing
-            k2   = peebles_k2(T, yHI, Hz; Trad=Tc)
-            kb1s = beta1s_freq(Tc) * k2 / (recfast_alpha(T) * R(1.0e6))
+            k2, kb1s = hyrec_k2(T, yHI, Hz, Tc, hyrec_cmb(Tc))          # HyRec-2 EMLA
             k1v=k1(T); k7v=k7(T); k8v=k8(T); k9v=k9(T); k10v=k10(T); k11v=k11(T); k12v=k12(T)
             k13v=k13(T); k15v=k15(T); k22v=k22(T); k57v=k57(T); k58v=k58(T)
             k27v=k27_cmb(Tc); k28v=k28_cmb(Tc)
@@ -318,18 +317,9 @@ iteration count, not the rate fits), so the fits remain the default.
         # per-iteration transcendental fits for a branchless interpolation — the GPU hot
         # path.  Only the pure-T rates this mode needs are pulled from the NamedTuple.
         if rate_tables === nothing
-            # H recombination: RECFAST-v2 fudge (α_B×1.125 + the Hswitch Gaussian on the
-            # Lyα K-factor) — the multilevel-cascade speed-up that brings the effective-
-            # 3-level Peebles rate to HyRec/CosmoRec (closes the freeze-out tail).  Applied
-            # only in the H-recombination epoch (evolve_z & z<1600) where the RADIATIVE
-            # recombination dominates and the fudge is calibrated; at z>1600 (He era, H
-            # Saha) the collisional terms dominate and the fudge is neither calibrated nor
-            # cleanly cancelling, so leave it off.  Un-fudged in the collapse (dense gas).
-            k2   = (evolve_z && zt < R(1600)) ?
-                   peebles_k2_mixing(T, yHI, yHI, Hz; fudge = R(1.125),
-                                     gauss = recfast_gauss_factor(zt), Trad=Tc) :
-                   peebles_k2(T, yHI, Hz; Trad=Tc)
-            kb1s = beta1s_freq(Tc) * k2 / (recfast_alpha(T) * R(1.0e6))
+            # H recombination: HyRec-2 EMLA effective multi-level rates (functions of T_m, T_r, n_1s, H only: no redshift
+            # switch, valid at any density — replaces the RECFAST-v2 fudge + Hswitch Gaussian).
+            k2, kb1s = hyrec_k2(T, yHI, Hz, Tc, hyrec_cmb(Tc))
             k1v=k1(T); k7v=k7(T); k8v=k8(T); k9v=k9(T); k10v=k10(T); k15v=k15(T)
             k11v=k11(T); k12v=k12(T); k13v=k13(T); k14v=k14(T); k16v=k16(T); k17v=k17(T); k19v=k19(T)
             k22v=k22(T); k57v=k57(T); k58v=k58(T); k27v=k27_cmb(Tc); k28v=k28_cmb(Tc)

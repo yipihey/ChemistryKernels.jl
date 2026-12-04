@@ -166,11 +166,9 @@ for k2. All other rates are identical. Pure.
                                     gauss::Real = one(typeof(T)),
                                     deuterium::Bool = false)
     R      = typeof(T)
-    k2_val = peebles_k2_mixing(
-        T, nHI, nHI_eff, Hz; fudge=fudge, gauss=gauss, Trad=Trad)
-    # β₁s = CMB photoionisation of H(1s): evaluate at Trad (see build_rates) so it does
-    # NOT spuriously Saha-ionise UV-heated low-z gas where T≫Trad.
-    k_b1s  = beta1s_freq(Trad) * k2_val / (recfast_alpha(T) * R(1.0e6))
+    # HyRec-2 EMLA (hyrec_rates.jl) replaces the RECFAST-fudged Peebles factor: `fudge` is superseded by the effective
+    # multi-level rates; `gauss` still rescales the Sobolev K (Hz/gauss).  CMB photoionisation at Trad (see build_rates).
+    k2_val, k_b1s = hyrec_k2(T, nHI, Hz / R(gauss), Trad, hyrec_cmb(Trad), nHI_eff)
     she1, she2 = helium_saha_pair(Trad)
     kHeH_ra = kHeH_ra_spont(T) +
               kHeH_ra_stim_base(T) * HeH_stim_factor(Trad)
@@ -209,14 +207,7 @@ the local and smoothed neutral densities. This is the production GPU hot path.
     N = rt.N
     @inline rd(c) = _rt_lookup(L, N, i, f, c)
 
-    aB = rd(1)
-    fu = R(fudge)
-    Kf = R(gauss) * R(_REC_LAM)^3 / (R(8.0) * R(pi) * Hz)
-    KL = Kf * R(_REC_A8) * nHI_eff * R(1.0e6)
-    KB = Kf * R(cr.bet) * nHI * R(1.0e6)
-    C = fu * (one(R) + KL) / (one(R) + KL + fu * KB)
-    k2_val = aB * R(1.0e6) * C
-    k_b1s = cr.b1s * k2_val / (aB * R(1.0e6))
+    k2_val, k_b1s = hyrec_k2(T, nHI, Hz / R(gauss), cr.Trad, cr.hy, nHI_eff)    # HyRec-2 EMLA (fudge superseded)
     she1, she2 = cr.she
 
     Tev = T / R(11605.0)
@@ -323,9 +314,7 @@ reduces to `evolve_cell_analytic`.
                             zeroR, yH2I/R(2), zeroR; gamma=GAMMA_DEFAULT)
         nHI_eff = n1s_effective(yHI, nsm, Xem, fa, smoothed_is_neutral)
         if rate_tables === nothing
-            k2v = peebles_k2_mixing(
-                T, yHI, nHI_eff, Hz; fudge=fud, gauss=gss, Trad=Tc)
-            kb1s = beta1s_freq(Tc) * k2v / (recfast_alpha(T) * R(1.0e6))
+            k2v, kb1s = hyrec_k2(T, yHI, Hz / gss, Tc, hyrec_cmb(Tc), nHI_eff)   # HyRec-2 EMLA (fudge superseded)
             k1v = k1(T)
             k7v = k7(T)
             k8v = k8(T)
